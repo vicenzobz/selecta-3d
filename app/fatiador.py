@@ -217,7 +217,11 @@ class Fatiador:
         exe = self.executavel()
         if not exe or self._comando:
             return "OrcaSlicer (teste)" if self._comando else ""
-        return "Reggae Slicer" if os.sep + "reggae-slicer" + os.sep in exe[0] else VERSAO_ORCA
+        # reggae-slicer.exe (desde a 4.20) ou a pasta do Reggae Slicer (instalada ou zip extraído com o nome original)
+        nome = os.path.basename(exe[0]).lower()
+        pasta = os.path.basename(os.path.dirname(exe[0])).lower()
+        eh_reggae = nome == "reggae-slicer.exe" or pasta == "reggae-slicer" or pasta.startswith("reggaeslicer")
+        return "Reggae Slicer" if eh_reggae else VERSAO_ORCA
 
     def estado(self):
         exe = self.executavel()

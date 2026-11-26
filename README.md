@@ -62,7 +62,7 @@ Fila, estoque (com previsão de filamento por cor e pesagem na balança), compra
 
 ## Opcional
 
-- **Fatiador ([Reggae Slicer](https://github.com/vicenzobz/reggae-slicer)):** fatia as peças da fila e guarda a estimativa (gramas por cor, tempo, custo), abre os modelos e mostra a fila e o estoque na página inicial dele. A aba **Reggae Slicer** explica como ligá-lo: baixar e extrair em `Documentos\Selecta 3D\PROGRAMAS\REGGAE-SLICEReggae-slicer`. O Reggae Slicer é um fork do OrcaSlicer 2.5.2, e o OrcaSlicer oficial portátil também funciona (em `…\REGGAE-SLICER\orca-oficial`). Os perfis da Kobra X já vêm com o Selecta 3D.
+- **Fatiador ([Reggae Slicer](https://github.com/vicenzobz/reggae-slicer)):** fatia as peças da fila e guarda a estimativa (gramas por cor, tempo, custo), abre os modelos e mostra a fila e o estoque na página inicial dele. A aba **Reggae Slicer** explica como ligá-lo: baixar e extrair em `Documentos\Selecta 3D\PROGRAMAS\REGGAE-SLICER\reggae-slicer`. O Reggae Slicer é um fork do OrcaSlicer 2.5.2, e o OrcaSlicer oficial portátil também funciona (em `…\REGGAE-SLICER\orca-oficial`). Os perfis da Kobra X já vêm com o Selecta 3D.
 - **Imprimir pela rede e acompanhar a impressão:** precisa do [KX-Bridge](https://gitea.it-drui.de/viewit/KX-Bridge-Release) instalado (projeto da comunidade, GPL-3.0). Sem ele, o cartão da Kobra X fica sem conexão e o resto funciona.
 - **Celular:** botão Celular no menu (mesma rede Wi-Fi; fora de casa, com Tailscale).
 - **Extensão do navegador** (pasta `extensao` do zip): salva a página aberta como referência, projeto ou compra. Instruções em `extensao/LEIA-ME.md`.
@@ -81,4 +81,6 @@ MIT (arquivo `LICENSE`).
 
 ## Licenças de terceiros
 
-Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2 (AGPL-3.0), com a herança resolvida. three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
+Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2, com a herança resolvida, sob a AGPL-3.0 (texto em `perfis-kobra-x/LICENSE-AGPL-3.0.txt`). three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
+
+O `Selecta3D.exe` leva junto o Python e as bibliotecas pywebview, pystray, Pillow e pythonnet, cada uma com a sua licença. O zip traz o texto de cada uma na pasta `licencas/`, gerada por `empacotar/licencas.py`.

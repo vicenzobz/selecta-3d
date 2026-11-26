@@ -360,8 +360,10 @@ class KXBridge:
         return self._comando("resume")
 
     def cancelar(self):
+        # marca só depois de a ponte aceitar: se o pedido falhar, um "standby" passageiro não encerra a impressão
+        self._req("/printer/print/cancel", "POST", b"")
         self._cancelar_pedido = True
-        return self._comando("cancel")
+        return self.estado()
 
     def foto(self):
         return self._req("/api/camera/snapshot", binario=True, prazo=4)

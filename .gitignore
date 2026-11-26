@@ -15,7 +15,8 @@ criar_atalhos.bat
 criar_atalhos.ps1
 # Saídas do empacotamento e do Python
 empacotar/saida/
-build/
-dist/
+# só as pastas do PyInstaller na raiz: ui/vendor/three/build/ (three.js) faz parte do programa
+/build/
+/dist/
 __pycache__/
 *.pyc

@@ -23,7 +23,7 @@ import threading
 import time
 
 from . import mdtabela as md
-from .dados import ARQ_ESTOQUE, ARQ_FILA, ARQ_PROJETOS, ErroDados, caminhos_entre_crases
+from .dados import ARQ_ESTOQUE, ARQ_FILA, ARQ_PROJETOS, ErroDados, caminhos_entre_crases, numero
 
 log = logging.getLogger(__name__)
 
@@ -199,13 +199,10 @@ class PonteReggae:
                 "nozzle_temperature_range_low": [str(temp_min)],
                 "nozzle_temperature_range_high": [str(temp_max)],
             }
-            preco = str(r.get("Preço (R$)", "") or "").strip().replace(".", "").replace(",", ".")
+            preco = numero(r.get("Preço (R$)"))  # a mesma leitura do resto do programa: 89,90 e 89.90
             peso = _inteiro(r.get("Peso (g)"))
-            try:
-                if preco and peso:
-                    preset["filament_cost"] = [f"{float(preco) * 1000 / peso:.2f}"]  # R$ por kg
-            except ValueError:
-                pass
+            if preco and peso:
+                preset["filament_cost"] = [f"{preco * 1000 / peso:.2f}"]  # R$ por kg
             res[nome] = json.dumps(preset, ensure_ascii=False, indent=4) + "\n"
         return res
 

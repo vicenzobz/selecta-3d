@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Dependências
-        run: python -m pip install pyinstaller pywebview pystray pillow
+        run: python -m pip install -r empacotar/requisitos.txt
       - name: Empacotar
         shell: pwsh
         run: ./empacotar/empacotar.ps1

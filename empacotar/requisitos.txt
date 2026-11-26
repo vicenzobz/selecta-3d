@@ -1,0 +1,8 @@
+# Versões fixas para empacotar o Selecta3D.exe (GitHub Actions e empacotar.ps1): as mesmas que montaram a v1.0.1.
+# Para atualizar, troque aqui de propósito e confira o .exe antes de publicar.
+pyinstaller==6.22.3
+pywebview==6.2.1
+pythonnet==3.2.1; sys_platform == "win32"
+pystray==0.19.5
+pillow==13.0.0
+packaging==26.4

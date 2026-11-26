@@ -90,7 +90,7 @@ def _tabela_vazia(cab):
 
 MODELO_IMPRESSOES = f"""# Impressões — estimativas e histórico
 
-Caminhos relativos à raiz `D:\\IMPRESSÃO 3D`. Criado pelo programa `SELECTA-3D/` (que lê e grava estas tabelas).
+Caminhos relativos à pasta de dados. Criado pelo Selecta 3D (que lê e grava estas tabelas).
 
 ## Regras
 
@@ -108,7 +108,7 @@ Caminhos relativos à raiz `D:\\IMPRESSÃO 3D`. Criado pelo programa `SELECTA-3D
 
 MODELO_MODELOS = f"""# Origem dos modelos
 
-Caminhos relativos à raiz `D:\\IMPRESSÃO 3D`. Criado pelo programa `SELECTA-3D/` (que lê e grava esta tabela).
+Caminhos relativos à pasta de dados. Criado pelo Selecta 3D (que lê e grava esta tabela).
 
 ## Regras
 
@@ -122,7 +122,7 @@ Caminhos relativos à raiz `D:\\IMPRESSÃO 3D`. Criado pelo programa `SELECTA-3D
 
 MODELO_REFERENCIAS = f"""# Referências — projetos de outros sites
 
-Caminhos relativos à raiz `D:\\IMPRESSÃO 3D`. Criado pelo programa `SELECTA-3D/` (que lê e grava esta tabela).
+Caminhos relativos à pasta de dados. Criado pelo Selecta 3D (que lê e grava esta tabela).
 Projetos encontrados em sites (Printables, MakerWorld, Thingiverse, YouTube…) para fazer no futuro ou para usar como referência em outros projetos.
 
 ## Regras
@@ -892,6 +892,19 @@ class Repositorio:
                         raise ErroDados(f"rolo {c.get('id')} está sem o peso restante (?); pese e ajuste antes")
             doc_i = self._doc(ARQ_IMPRESSOES)
             est = {r["Peça"]: r for r in doc_i.tabela("Estimativas").registros()}.get(id_peca, {})
+            # o estoque é gravado primeiro: tudo o que os passos seguintes usam tem que existir antes dele,
+            # senão o rolo baixaria e o registro pararia no meio (e registrar de novo baixaria duas vezes)
+            try:
+                for col in ("Status", "Observações"):
+                    tab_f.indice_coluna(col)
+                doc_f.tabela("Histórico")
+                doc_i.tabela("Impressões")
+                if consumo:
+                    doc_e.tabela("Movimentações")
+                    for col in ("Restante (g)", "Status"):
+                        doc_e.tabela("Filamentos").indice_coluna(col)
+            except (md.TabelaNaoEncontrada, KeyError) as e:
+                raise ErroDados(f"nada foi gravado: {e.args[0] if e.args else e}") from None
 
             # 2) estoque
             total, custo, custo_ok = 0.0, 0.0, True
