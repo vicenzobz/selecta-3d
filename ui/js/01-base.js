@@ -256,6 +256,7 @@ const tom = (s) => 'tom-' + (TONS[s] || 'neutro');
 
 const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICONE = {
+  proxima: I('<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/>'),
   painel: I('<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>'),
   fila: I('<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>'),
   estoque: I('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6M12 15v6"/>'),
@@ -294,6 +295,7 @@ const ICONE = {
 
 const ABAS = [
   { id: 'painel', nome: 'Painel' },
+  { id: 'proxima', nome: 'Próxima impressão', curto: 'Próxima' }, // princ-v21 (M1): os passos da Cami, no lugar das páginas passo_a_passo
   { id: 'fila', nome: 'Fila' },
   { id: 'impressoes', nome: 'Impressões' },
   { id: 'estoque', nome: 'Estoque' },

@@ -12,11 +12,13 @@ Opções para quem rodar pelo terminal:
                      PROGRAMAS/SELECTA-3D) se lá houver fila-impressao.md; senão a guardada no config.json ("raiz");
                      senão Documentos/Selecta 3D, criada na primeira vez com os arquivos vazios
   --sem-abrir        só sobe o servidor (com --navegador) e mostra o endereço
+  --aba proxima      abre (ou mostra, se já estiver aberto) numa aba: é o atalho "Próxima impressão" da Cami
 """
 import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,12 +65,12 @@ def ja_esta_aberto():
     return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
 
 
-def chamar_copia_aberta(pasta_app, token):
-    """Pede à cópia que já está rodando (talvez só perto do relógio) para mostrar a janela."""
+def chamar_copia_aberta(pasta_app, token, aba=""):
+    """Pede à cópia que já está rodando (talvez só perto do relógio) para mostrar a janela (na aba pedida)."""
     try:
         with open(os.path.join(pasta_app, ARQ_INSTANCIA), encoding="utf-8") as f:
             porta = int(json.load(f)["porta"])
-        req = urllib.request.Request(f"http://127.0.0.1:{porta}/api/janela", data=b"{}",
+        req = urllib.request.Request(f"http://127.0.0.1:{porta}/api/janela", data=json.dumps({"aba": aba}).encode(),
                                      headers={"X-Token": token, "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status == 200
@@ -169,13 +171,15 @@ def main():
     p.add_argument("--porta", type=int, default=0)
     p.add_argument("--raiz", default=os.environ.get("ORGANIZADOR_RAIZ") or None)
     p.add_argument("--sem-abrir", action="store_true")
+    p.add_argument("--aba", default="", help="aba inicial (ex.: proxima)")
     args = p.parse_args()
+    aba = args.aba if re.fullmatch(r"[a-z]{2,20}", args.aba or "") else ""
 
     pasta_dados_app = configurar_registro()
     config = Configuracao(pasta_dados_app)
     if not args.navegador and ja_esta_aberto():
         if not args.segundo_plano:  # ligando com o Windows e já aberto: não faz nada
-            chamar_copia_aberta(pasta_dados_app, config["token"])
+            chamar_copia_aberta(pasta_dados_app, config["token"], aba)
         logging.info("já havia uma cópia aberta")
         return
     identificar_aplicativo()
@@ -204,12 +208,12 @@ def main():
                            sys.executable if EMPACOTADO else ICONE)
     if os.name == "nt" and inicio.migrar():  # atalho antigo (Organizador 3D) apontava para a pasta velha
         logging.info("atalho de ligar junto com o Windows refeito com o nome novo")
-    acoes = {"mostrar": lambda: None}  # preenchida quando a janela existir
+    acoes = {"mostrar": lambda aba="": None}  # preenchida quando a janela existir
     servidor = criar_servidor(repo, pasta_ui, porta=args.porta, token=config["token"], celular=celular,
-                              seletor=seletor, inicializacao=inicio, ao_mostrar=lambda: acoes["mostrar"](),
+                              seletor=seletor, inicializacao=inicio, ao_mostrar=lambda aba="": acoes["mostrar"](aba),
                               pesquisa=pesquisa, fatiador=fatiador, baixados=baixados, kx=kx)
     porta = servidor.server_address[1]
-    url = f"http://127.0.0.1:{porta}/?t={servidor.token}"
+    url = f"http://127.0.0.1:{porta}/?t={servidor.token}" + (f"#{aba}" if aba else "")
     logging.info("iniciado em %s, raiz %s%s", f"127.0.0.1:{porta}", repo.raiz,
                  " (segundo plano)" if args.segundo_plano else "")
     if config["celular"]:
@@ -252,7 +256,7 @@ def main():
     except ImportError:
         logging.warning("pywebview não instalado; usando janela do Edge")
         fim = threading.Event()
-        acoes["mostrar"] = lambda: abrir_janela_alternativa(url)
+        acoes["mostrar"] = lambda aba="": abrir_janela_alternativa(url.split("#")[0] + (f"#{aba}" if aba else ""))
         bandeja = criar_bandeja(acoes["mostrar"], fim.set, celular, inicio)
         if not args.segundo_plano:
             abrir_janela_alternativa(url)
@@ -266,12 +270,17 @@ def main():
                                    background_color="#15110C", text_select=True, hidden=args.segundo_plano)
     estado = {"sair": False, "avisou": False}
 
-    def mostrar():
+    def mostrar(aba=""):
         janela.show()
         try:
             janela.restore()
         except Exception:  # noqa: BLE001
             pass
+        if aba:  # o atalho "Próxima impressão" com o Selecta já aberto: troca de aba pela própria página
+            try:
+                janela.evaluate_js(f"location.hash = {json.dumps('#' + aba)}")
+            except Exception:  # noqa: BLE001
+                logging.exception("não consegui trocar para a aba %s", aba)
 
     def sair():
         estado["sair"] = True

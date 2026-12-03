@@ -28,7 +28,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from .dados import PASTA_ORGANIZADOR, ErroDados
+from .dados import PASTA_ORGANIZADOR, ErroDados, caminhos_entre_crases
 
 log = logging.getLogger("organizador")
 
@@ -55,8 +55,22 @@ FIM_CERTO = ("complete", "error")
 ARQUIVO_DIAGNOSTICO = f"{PASTA_ORGANIZADOR}/diagnostico-ponte.json"
 ARQUIVO_F0 = "PROJETOS/KOBRA-X/teste-f0/f0-teste.stl"  # primeira peça do autor (roteiro do primeiro dia)
 ARQUIVO_ROTEIRO = "PROGRAMAS/REGGAE-SLICER/KX-BRIDGE.md"
+# princ-v21 (M8): também o histórico e o ACE (mmu), para conferir as durações e o "faltam" da ponte instalada
 CONSULTAS_DIAGNOSTICO = ("/server/info", "/printer/info", "/printer/objects/list",
-                         "/printer/objects/query?objects=" + OBJETOS, "/kx/filament/slots", "/server/files/list")
+                         "/printer/objects/query?objects=" + OBJETOS, "/kx/filament/slots", "/server/files/list",
+                         "/printer/objects/query?objects=mmu,history,toolhead", "/server/history/list?limit=5")
+# princ-v21 (revisão de 2026-12-02)
+# C2: os fins ficam numa lista (o fim seguinte apagava o anterior). Mexer pelo painel ou calibrar aparece como
+# "imprimindo" por segundos e virava impressão: de fora, sem arquivo ou com menos de 2 min sem andar, não conta.
+MAX_EVENTOS = 12
+TOQUE_CURTO = 120
+# C3: "standby" depois da última camada só é concluída se a impressão andou desde que o Selecta a viu e, quando o
+# fatiado diz quanto leva, se passou da metade disso (em 27/11 a F09 cancelada virou "concluída" com contadores da F08)
+METADE = 0.5
+# M7: cada troca de filamento do ACE leva cerca de 1,2 min a mais do que o fatiador conta (F14: 75 trocas, 1h27 a mais)
+TROCA_MIN = 1.2
+ESTADOS_HISTORICO = {"completed": "concluída", "cancelled": "cancelada", "error": "falhou", "klippy_shutdown": "falhou",
+                     "klippy_disconnect": "falhou", "interrupted": "cancelada"}
 CHAVE_SENSIVEL = re.compile(r"pass|senha|token|secret|key|user|serial|(^|_)sn$|device|mac|cert|auth|(^|_)ip$|host|addr|cn$",
                             re.IGNORECASE)
 
@@ -203,6 +217,236 @@ def remapear_gcode(dados, mapa):
     return re.sub(rb"^(; (?:filament_colour|extruder_colour) = )([^\r\n]*)", cores, dados, flags=re.M)
 
 
+# ------------------------------------------------------------ princ-v21: peça pelo G-code, gramas e slots
+def nome_gcode_de(rel):
+    """Nome com que um fatiado chega na impressora (o mesmo de gcode_do_arquivo): "mesa_F23.gcode.3mf" → "mesa_F23.gcode"."""
+    nome = os.path.basename(str(rel or "").replace("\\", "/")).strip()
+    low = nome.lower()
+    if low.endswith(".gcode.3mf"):
+        return nome[: -len(".gcode.3mf")] + ".gcode"
+    if low.endswith(".3mf"):
+        return nome[:-4] + ".gcode"
+    if low.endswith((".gcode", ".bgcode")):
+        return nome
+    return ""
+
+
+def fatiados_da_linha(r):
+    """Caminhos dos fatiados de uma linha da fila (coluna Fatiado). Variantes ficam todas: a F26 tem
+    "`…/mesa_F26_ciano-preto.gcode.3mf` ou `…/mesa_F26_ciano-azulescuro.gcode.3mf`"; um caminho que começa com
+    ".../" fica na mesma pasta de saídas do primeiro."""
+    col = str((r or {}).get("Fatiado") or "")
+    caminhos = [c for c in caminhos_entre_crases(col) if re.search(r"\.gcode(\.3mf)?$", c, re.I)]
+    if not caminhos:
+        t = col.strip().strip("`").strip()
+        if re.search(r"\.gcode(\.3mf)?$", t, re.I):
+            caminhos = [t]
+    saida = []
+    for c in caminhos:
+        c = c.replace("\\", "/")
+        if c.startswith(".../") and saida:
+            c = os.path.dirname(os.path.dirname(saida[0])) + "/" + c[4:]
+        if c not in saida:
+            saida.append(c)
+    return saida
+
+
+FILA_FIM = ("concluído", "falhou")
+
+
+def pecas_do_gcode(registros, gcode):
+    """C1: peças da fila cujo fatiado chega na impressora com o nome `gcode` (print_stats.filename).
+    {"pecas": [IDs], "arquivo": caminho do fatiado, "provavel": False} pela coluna Fatiado (mesa junta: todas as linhas
+    com o mesmo fatiado); sem nenhuma, a peça cujas Observações citam o arquivo ("provavel": True); senão vazio."""
+    alvo = os.path.basename(str(gcode or "").replace("\\", "/")).strip().lower()
+    vazio = {"pecas": [], "arquivo": "", "provavel": False}
+    if not alvo:
+        return vazio
+    achadas = []
+    for r in registros or ():
+        for c in fatiados_da_linha(r):
+            if nome_gcode_de(c).lower() == alvo:
+                achadas.append((r, c))
+                break
+    if achadas:
+        # a mesma mesa impressa de novo: as linhas ainda abertas vêm antes das já registradas
+        abertas = [x for x in achadas if x[0].get("Status") not in FILA_FIM]
+        usar = abertas or achadas
+        return {"pecas": [r.get("ID") for r, _ in usar], "arquivo": usar[0][1], "provavel": False,
+                "ja_registrada": not abertas}
+    base = alvo[: -len(".gcode")] if alvo.endswith(".gcode") else alvo
+    if len(base) >= 6:
+        for r in registros or ():
+            if r.get("Status") in FILA_FIM:
+                continue
+            texto = (str(r.get("Observações") or "") + " " + str(r.get("Arquivo (caminho relativo)") or "")).lower()
+            if base in texto:
+                return {"pecas": [r.get("ID")], "arquivo": "", "provavel": True}
+    return vazio
+
+
+def info_do_fatiado(caminho):
+    """M7 e C3: {"previsao_s": segundos que o fatiador prevê, "trocas": trocas de filamento} de um .gcode.3mf.
+    previsao_s None quando o arquivo não diz."""
+    saida = {"previsao_s": None, "trocas": 0}
+    if not str(caminho or "").lower().endswith(".3mf") or not os.path.isfile(caminho):
+        return saida
+    try:
+        with zipfile.ZipFile(caminho) as z:
+            nomes = z.namelist()
+            info = next((n for n in nomes if n.lower().endswith("slice_info.config")), None)
+            if info:
+                texto = z.read(info).decode("utf-8", "replace")
+                total = sum(int(float(m.group(1))) for m in re.finditer(r'key="prediction"\s+value="([\d.]+)"', texto))
+                saida["previsao_s"] = total or None
+            internos = sorted(n for n in nomes if n.lower().endswith(".gcode"))
+            if internos:
+                saida["trocas"] = trocas_do_gcode(z.read(internos[0]))
+    except (zipfile.BadZipFile, OSError, KeyError, ValueError):
+        pass
+    return saida
+
+
+def trocas_do_gcode(dados):
+    """Quantas vezes o G-code troca de filamento (linhas T0..T3 que mudam o filamento ativo, sem contar a primeira)."""
+    atual, trocas = None, 0
+    for m in RE_TROCA.finditer(dados or b""):
+        t = m.group(2)
+        if atual is not None and t != atual:
+            trocas += 1
+        atual = t
+    return trocas
+
+
+def _sem_acento(t):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", str(t or "").lower().strip()) if unicodedata.category(c) != "Mn")
+
+
+def _rgb(h):
+    m = re.fullmatch(r"#?([0-9A-Fa-f]{6})", str(h or "").strip())
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+
+
+def _distancia(a, b):
+    x, y = _rgb(a), _rgb(b)
+    return sum((p - q) ** 2 for p, q in zip(x, y)) if x and y else float("inf")
+
+
+def rolo_para_filamento(f, rolos, preferidos=()):
+    """Rolo do estoque para um filamento do fatiado: a cor escrita no nome do filamento ("PLA Print Pulse laranja
+    abóbora", gravado pelo Selecta ao fatiar) ou, sem nome, o rolo de cor mais perto. Entre rolos da mesma cor,
+    vence o que já está num slot (preferidos), depois o aberto, depois o lacrado. None se não houver rolo."""
+    ativos = [r for r in rolos if str(r.get("Status") or "") != "acabou" and r.get("ID")]
+    if not ativos:
+        return None
+    nome = _sem_acento(f.get("nome"))
+    cores = sorted({_sem_acento(r.get("Cor")) for r in ativos if r.get("Cor")}, key=len, reverse=True)
+    cor = next((c for c in cores if nome and re.search(r"(^|\W)" + re.escape(c) + r"($|\W)", nome)), None)
+    if cor:
+        candidatos = [r for r in ativos if _sem_acento(r.get("Cor")) == cor]
+    else:
+        if not _rgb(f.get("cor")):
+            return None
+        melhor = min(_distancia(f.get("cor"), r.get("Hex")) for r in ativos)
+        if melhor == float("inf"):
+            return None
+        candidatos = [r for r in ativos if _distancia(f.get("cor"), r.get("Hex")) == melhor]
+    ordem = {"na impressora": 0, "aberto": 1, "lacrado": 2}
+    candidatos.sort(key=lambda r: (r.get("ID") not in preferidos, ordem.get(str(r.get("Status") or ""), 3), str(r.get("ID"))))
+    return candidatos[0]
+
+
+def mapa_automatico(fios, rolos_slots, rolos, carregados=None):
+    """M2: em que slot sai cada filamento usado, pelos rolos que estão nos slots, sem fatiar de novo.
+    fios: filamentos_do_arquivo; rolos_slots: {"1": "R08", …}; rolos: linhas da tabela Filamentos do estoque;
+    carregados: slots que a impressora diz ter filamento (None = não sei).
+    Devolve {"mapa": {filamento: slot} (None = ordem do fatiado), "linhas": [...], "trocas": [{slot, sai, entra}],
+    "faltam": [filamentos sem rolo no estoque], "sem_cor": bool}."""
+    usados = [f for f in fios or () if (f.get("gramas") or 0) > 0]
+    por_id = {r.get("ID"): r for r in rolos or ()}
+    no_slot = {int(k): v for k, v in (rolos_slots or {}).items() if str(k).isdigit() and v}
+    sem_cor = any(f.get("cor_real") is False for f in usados) and len(usados) > 1
+    linhas, trocas, faltam = [], [], []
+    ocupados = {}
+    desejo = {}
+    for f in usados:
+        desejo[f["id"]] = rolo_para_filamento(f, rolos or (), preferidos=set(no_slot.values()))
+    if sem_cor:
+        # fatiado de antes da princ-v20: a cor guardada é a do perfil; vale a ordem do fatiado (filamento N, slot N)
+        for f in usados:
+            ocupados[f["id"]] = f["id"]
+    else:
+        # 1) o rolo certo já está num slot
+        for f in usados:
+            r = desejo[f["id"]]
+            if not r:
+                continue
+            s = next((n for n, rid in no_slot.items() if rid == r.get("ID") and n not in ocupados.values()), None)
+            if s is None:  # outro rolo da mesma cor no slot também serve
+                s = next((n for n, rid in no_slot.items() if n not in ocupados.values() and rid in por_id
+                          and _sem_acento(por_id[rid].get("Cor")) == _sem_acento(r.get("Cor"))), None)
+            if s is not None:
+                ocupados[f["id"]] = s
+        # 2) os outros entram num slot livre: vazio primeiro, depois um que esta impressão não usa (o do mesmo número antes)
+        for f in usados:
+            if f["id"] in ocupados:
+                continue
+            livres = [n for n in range(1, 5) if n not in ocupados.values()]
+            if not livres:
+                break
+            vazios = [n for n in livres if n not in no_slot or (carregados is not None and n not in carregados)]
+            escolha = (f["id"] if f["id"] in vazios else (vazios[0] if vazios else (f["id"] if f["id"] in livres else livres[0])))
+            ocupados[f["id"]] = escolha
+            r = desejo[f["id"]]
+            if r:
+                trocas.append({"slot": escolha, "sai": no_slot.get(escolha) or "", "entra": r.get("ID"),
+                               "filamento": f["id"]})
+    for f in usados:
+        r = desejo[f["id"]]
+        s = ocupados.get(f["id"], f["id"])
+        if not r:
+            faltam.append(f["id"])
+        no = no_slot.get(s)
+        linhas.append({"filamento": f["id"], "slot": s, "gramas": f.get("gramas") or 0, "cor_fatiado": f.get("cor") or "",
+                       "nome": f.get("nome") or "", "rolo": (r or {}).get("ID") or "", "cor": (r or {}).get("Cor") or "",
+                       "hex": (r or {}).get("Hex") or f.get("cor") or "", "no_slot": no or "",
+                       "ok": bool(no and r and (no == r.get("ID") or (no in por_id and _sem_acento(por_id[no].get("Cor"))
+                                                                     == _sem_acento(r.get("Cor")))))})
+    mapa = {f: s for f, s in ocupados.items()}
+    if sem_cor or all(f == s for f, s in mapa.items()):
+        mapa_final = None
+    else:
+        try:
+            mapa_final = validar_mapa(mapa, list(mapa))
+        except ErroDados:
+            mapa_final = None
+    return {"mapa": mapa_final, "linhas": linhas, "trocas": trocas, "faltam": faltam, "sem_cor": sem_cor}
+
+
+def consumo_do_fatiado(fios, mapa=None, rolos_slots=None, fator=1.0):
+    """C4: gramas de cada rolo pelo slice_info do próprio fatiado. O filamento N sai do slot mapa[N] (ou N), e o rolo
+    é o que está nesse slot. fator < 1 para impressão que parou no meio (progresso). [{rolo, gramas, slot, filamento}]"""
+    m = {int(k): int(v) for k, v in (mapa or {}).items()}
+    rs = {str(k): v for k, v in (rolos_slots or {}).items() if v}
+    saida = []
+    for f in fios or ():
+        g = round((f.get("gramas") or 0) * max(0.0, min(1.0, fator)), 2)
+        if g <= 0:
+            continue
+        slot = m.get(f["id"], f["id"])
+        saida.append({"filamento": f["id"], "slot": slot, "rolo": rs.get(str(slot), ""), "gramas": g,
+                      "cor": f.get("cor") or ""})
+    return saida
+
+
+def _num(v):
+    try:
+        return max(0.0, float(v or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _sem_segredos(v):
     if isinstance(v, dict):
         return {k: ("(oculto)" if CHAVE_SENSIVEL.search(str(k)) else _sem_segredos(x)) for k, x in v.items()}
@@ -232,6 +476,40 @@ class KXBridge:
         self._cancelar_pedido = False  # o usuário cancelou por aqui: o "standby" seguinte é fim de verdade
         self._parar = threading.Event()
         self._thread = None
+
+    def _cfg(self, k):
+        try:
+            return self.config[k] if self.config is not None else None
+        except KeyError:
+            return None
+
+    # ------------------------------------------------------------ C2: fins pendentes (lista)
+    def eventos(self):
+        """Fins ainda não registrados nem dispensados, do mais antigo para o mais novo."""
+        lista = self._cfg("impressao_eventos")
+        if lista is None:  # config.json de antes da princ-v21: um fim só
+            ev = self._cfg("impressao_evento")
+            lista = [ev] if ev else []
+        return [e for e in lista if isinstance(e, dict)]
+
+    def _guardar_eventos(self, lista):
+        if self.config is None:
+            return
+        lista = list(lista)[-MAX_EVENTOS:]
+        self.config["impressao_eventos"] = lista
+        self.config["impressao_evento"] = lista[0] if lista else None
+
+    def _novo_evento(self, evento):
+        self._guardar_eventos(self.eventos() + [evento])
+
+    def _fila(self):
+        repo = getattr(self, "repo", None)
+        if repo is None:
+            return []
+        try:
+            return repo._doc("fila-impressao.md").tabela("Fila").registros()
+        except Exception:  # noqa: BLE001  (sem fila: segue sem saber a peça)
+            return []
 
     # ------------------------------------------------------------ conversa com a ponte
     def _req(self, caminho, metodo="GET", dados=None, cab=None, prazo=6, binario=False):
@@ -330,6 +608,9 @@ class KXBridge:
             "camadas": info.get("total_layer"),
             "bico": ex.get("temperature"), "bico_alvo": ex.get("target"),
             "mesa": mesa.get("temperature"), "mesa_alvo": mesa.get("target"),
+            # C5: durações da própria ponte (segundos, como no Moonraker); 0 quando ela não diz
+            "duracao_s": _num(ps.get("print_duration")), "total_s": _num(ps.get("total_duration")),
+            "restante_s": _num(ps.get("remain_time")),
         }
 
     def _slots(self):
@@ -362,14 +643,15 @@ class KXBridge:
             "instalada": self.instalada(), "url": self.url, "online": False,
             "auto": bool(cfg["ponte_auto"]) if cfg is not None else False,
             "ligada_por_nos": self._processo is not None and self._processo.poll() is None,
-            "atual": (cfg["impressao_atual"] if cfg is not None else None) or None,
-            "evento": (cfg["impressao_evento"] if cfg is not None else None) or None,
+            "atual": self._cfg("impressao_atual") or None,
+            "eventos": self.eventos(),
             "primeiro_dia": self.primeiro_dia(),
             "rolos_slots": self.rolos_slots(),
             "deteccao": self.deteccao.estado() if self.deteccao is not None else None,
-            "camada1": (cfg["impressao_camada1"] if cfg is not None else None) or None,
+            "camada1": self._cfg("impressao_camada1") or None,
             "timelapse": self.timelapse_cfg(),
         }
+        base["evento"] = base["eventos"][0] if base["eventos"] else None
         try:
             st = self._status()
         except ErroDados as e:
@@ -392,9 +674,17 @@ class KXBridge:
             base["sem_aquecer"] = parado and time.time() - (base["atual"].get("enviado") or time.time()) >= 180
         if base["atual"] and base["atual"].get("inicio") and base["atual"].get("visto"):
             decorrido = time.time() - base["atual"]["inicio"]
+            # C5: o tempo da ponte vale mais que o relógio do Selecta (que conta só desde que viu a impressão)
+            da_ponte = st.get("total_s") or st.get("duracao_s") or 0
+            if da_ponte > 60:
+                decorrido = da_ponte
             base["decorrido_min"] = round(decorrido / 60)
             if st["estado"] in ATIVOS and st["progresso"] > 0.02:
-                base["restante_min"] = round(decorrido * (1 - st["progresso"]) / st["progresso"] / 60)
+                pelo_progresso = decorrido * (1 - st["progresso"]) / st["progresso"]
+                resta = st.get("restante_s") or 0
+                # remain_time da ponte, se for coerente com o progresso (a unidade não é documentada)
+                usar = resta if resta and 1 / 8 < resta / max(pelo_progresso, 1) < 8 else pelo_progresso
+                base["restante_min"] = round(usar / 60)
         with self._trava:
             self._ultimo = base
         return base
@@ -443,20 +733,29 @@ class KXBridge:
             raise ErroDados("a ponte não começou: os filamentos dos slots não batem com o arquivo"
                             + (f" ({json.dumps(det, ensure_ascii=False)[:200]})" if det else ""))
         agora = time.time()
-        atual = {"peca": peca or "", "arquivo": rel, "gcode": nome, "inicio": agora, "enviado": agora, "visto": False,
-                 "chave": self._chave(peca), "mapa": {str(k): v for k, v in mapa.items()} if mapa else None}
+        # M3: as outras peças da fila com o mesmo fatiado saem na mesma mesa
+        achadas = pecas_do_gcode(self._fila(), nome)
+        pecas = ([peca] if peca else []) + [p for p in achadas["pecas"] if p != peca and not achadas.get("ja_registrada")]
+        if not peca and achadas["pecas"] and not achadas["provavel"] and not achadas.get("ja_registrada"):
+            peca = achadas["pecas"][0]
+        info = info_do_fatiado(caminho)
+        atual = {"peca": peca or "", "pecas": pecas, "arquivo": rel, "gcode": nome, "inicio": agora, "enviado": agora,
+                 "visto": False, "chave": self._chave(peca), "mapa": {str(k): v for k, v in mapa.items()} if mapa else None,
+                 "previsao_s": info["previsao_s"], "trocas": info["trocas"], "por": "selecta"}
         if self.config is not None:
             self.config["impressao_atual"] = atual
-            self.config["impressao_evento"] = None
             self.config["impressao_camada1"] = None
+            # um "não começou" da mesma peça perde o sentido quando ela é mandada de novo (os outros fins ficam)
+            self._guardar_eventos([e for e in self.eventos()
+                                   if not (e.get("resultado") == "não começou" and e.get("peca") in pecas)])
         self._fins = 0
         self._cancelar_pedido = False
-        if peca:
+        for p in pecas:
             try:
-                self.repo.fila_atualizar(peca, {"Status": "imprimindo"}, None, autor="programa", origem="KX-Bridge")
+                self.repo.fila_atualizar(p, {"Status": "imprimindo"}, None, autor="programa", origem="KX-Bridge")
             except Exception:  # noqa: BLE001  (a impressão já foi; o status a tela ajusta)
-                log.exception("não consegui marcar %s como imprimindo", peca)
-        return {"ok": True, "gcode": nome, "peca": peca or "", "mapa": atual["mapa"]}
+                log.exception("não consegui marcar %s como imprimindo", p)
+        return {"ok": True, "gcode": nome, "peca": peca or "", "pecas": pecas, "mapa": atual["mapa"]}
 
     def _comando(self, acao):
         self._req(f"/printer/print/{acao}", "POST", b"")
@@ -543,8 +842,13 @@ class KXBridge:
 
     # ------------------------------------------------------------ rolo do estoque em cada slot (A08)
     def rolos_slots(self):
-        """{"1": "R07", …}: rolo do estoque que o usuário disse estar em cada slot do ACE (config.json)."""
-        d = (self.config["rolos_slots"] if self.config is not None else None) or {}
+        """{"1": "R07", …}: rolo do estoque em cada slot do ACE. princ-v21 (C7): vale a coluna Local do estoque
+        ("Kobra X, slot 1"), a mesma que as sessões e a Cami atualizam; o config.json fica de reserva."""
+        repo = getattr(self, "repo", None)
+        do_estoque = repo.rolos_nos_slots() if repo is not None and hasattr(repo, "rolos_nos_slots") else {}
+        if do_estoque:
+            return do_estoque
+        d = self._cfg("rolos_slots") or {}
         return {str(k): v for k, v in d.items() if v}
 
     def ligar_rolo(self, slot, rolo):
@@ -559,6 +863,9 @@ class KXBridge:
         rolo = str(rolo or "").strip().upper()
         if rolo and not (rolo.startswith("R") and rolo[1:].isdigit()):
             raise ErroDados("rolo inválido (use o ID do estoque, ex.: R07)")
+        # C7: grava primeiro no estoque (Local e Status), que é o que vale; sem estoque.md fica só no config.json
+        if os.path.isfile(self.repo.caminho("estoque.md")):
+            self.repo.estoque_slot(n, rolo)
         d = self.rolos_slots()
         if rolo:
             for k in [k for k, v in d.items() if v == rolo]:
@@ -569,10 +876,15 @@ class KXBridge:
         self.config["rolos_slots"] = d
         return self.estado()
 
-    def visto(self):
-        if self.config is not None:
-            self.config["impressao_evento"] = None
-        return {"ok": True}
+    def visto(self, chave=None):
+        """Tira um fim da lista (o da chave; sem chave, o mais antigo)."""
+        lista = self.eventos()
+        if chave:
+            resto = [e for e in lista if (e.get("chave") or e.get("quando")) != chave]
+        else:
+            resto = lista[1:]
+        self._guardar_eventos(resto)
+        return {"ok": True, "eventos": resto}
 
     def camada1_visto(self):
         if self.config is not None:
@@ -616,12 +928,13 @@ class KXBridge:
             f.write(dados)
         return f"{rel_pasta}/{nome}"
 
-    def _peca_pede_camada1(self, peca):
-        """F7: só placas e peças grandes (estimativa > 2 h)."""
-        if not peca:
-            return False
+    def _peca_pede_camada1(self, peca, provavel=False):
+        """F7: placas e peças grandes (estimativa > 2 h) pedem atenção na 1ª camada. princ-v21 (O2): a foto sai
+        sempre; isto decide só se avisa (peça desconhecida também avisa)."""
+        if not peca or provavel:
+            return True
         try:
-            fila = {r.get("ID"): r for r in self.repo._doc("fila-impressao.md").tabela("Fila").registros()}
+            fila = {r.get("ID"): r for r in self._fila()}
             r = fila.get(peca) or {}
             if "PLACAS" in str(r.get("Arquivo (caminho relativo)") or "").upper():
                 return True
@@ -632,8 +945,13 @@ class KXBridge:
             log.exception("não consegui ver se %s pede a foto da 1ª camada", peca)
         return False
 
+    @staticmethod
+    def _temperaturas(st):
+        return {"bico": st.get("bico"), "bico_alvo": st.get("bico_alvo"), "mesa": st.get("mesa"), "mesa_alvo": st.get("mesa_alvo")}
+
     def _durante(self, st, atual):
-        """A cada rodada com a impressora imprimindo: foto da 1ª camada (F7) e quadros do timelapse (F4)."""
+        """A cada rodada com a impressora imprimindo: temperaturas da 1ª camada (M6), foto da 1ª camada (F7, O2)
+        e quadros do timelapse (F4)."""
         cfg = self.config
         if cfg is None:
             return
@@ -642,16 +960,22 @@ class KXBridge:
             atual["chave"] = self._chave(atual.get("peca"))
             mudou = True
         camada = st.get("camada") or 0
+        # M6: na F07 manchada de 28/11 não deu para saber se a mesa estava fria. Guarda o alvo e a leitura da 1ª camada.
+        if camada <= 1 and (st.get("mesa_alvo") or st.get("bico_alvo")) and not atual.get("temps_c1"):
+            atual["temps_c1"] = self._temperaturas(st)
+            mudou = True
         if not atual.get("camada1_feita") and camada >= 2:
             atual["camada1_feita"] = True
+            atual["temps_depois"] = self._temperaturas(st)
             mudou = True
-            if self._peca_pede_camada1(atual.get("peca")):
-                foto = self._guardar_foto(PASTA_FOTOS, atual["chave"] + "_camada1.jpg")
-                ev = {"peca": atual.get("peca", ""), "foto": foto, "quando": time.strftime("%Y-%m-%d %H:%M")}
+            foto = self._guardar_foto(PASTA_FOTOS, atual["chave"] + "_camada1.jpg")
+            avisar = self._peca_pede_camada1(atual.get("peca"), atual.get("provavel"))
+            ev = {"peca": atual.get("peca", ""), "foto": foto, "quando": time.strftime("%Y-%m-%d %H:%M"), "avisar": avisar}
+            if foto or avisar:
                 cfg["impressao_camada1"] = ev
-                if self.avisos is not None:
-                    self.avisos.avisar("primeira_camada", f"{ev['peca']}: 1ª camada pronta. Confira a foto no Selecta 3D "
-                                                          "e pause se não estiver grudando bem.")
+            if avisar and self.avisos is not None:
+                self.avisos.avisar("primeira_camada", f"{ev['peca'] or atual.get('gcode') or 'Impressão'}: 1ª camada pronta. "
+                                                      "Confira a foto no Selecta 3D e pause se não estiver grudando bem.")
         tl = self.timelapse_cfg()
         if tl["ligado"] and time.time() - (atual.get("ultimo_quadro") or 0) >= tl["minutos"] * 60:
             n = int(atual.get("quadros") or 0) + 1
@@ -703,6 +1027,43 @@ class KXBridge:
         return saida
 
     # ------------------------------------------------------------ acompanhar e perceber o fim
+    def _arquivo_local(self, atual):
+        """Caminho no PC do fatiado desta impressão (para gramas e previsão), ou ""."""
+        rel = (atual or {}).get("arquivo") or ""
+        repo = getattr(self, "repo", None)
+        if not rel or repo is None:
+            return ""
+        try:
+            p = repo.caminho_seguro(rel)
+        except ErroDados:
+            return ""
+        return p if os.path.isfile(p) else ""
+
+    @staticmethod
+    def _marcar_inicio(atual, st):
+        """C3: de onde a impressão partiu quando o Selecta a viu (contadores velhos da impressão anterior não contam)."""
+        atual["prog_ini"] = st.get("progresso") or 0
+        atual["camada_ini"] = st.get("camada") or 0
+
+    def _comecou_fora(self, st):
+        """Impressão que começou por outro caminho (páginas da Cami, sessões, painel da impressora). C1: a peça vem
+        do nome do G-code comparado com a coluna Fatiado, não da primeira linha "imprimindo"."""
+        achadas = pecas_do_gcode(self._fila(), st.get("arquivo"))
+        ja = bool(achadas.get("ja_registrada"))
+        peca = achadas["pecas"][0] if achadas["pecas"] and not ja else ""
+        atual = {"peca": peca, "pecas": [] if ja else achadas["pecas"], "provavel": achadas["provavel"],
+                 "sugeridas": achadas["pecas"] if ja else [], "arquivo": achadas["arquivo"],
+                 "gcode": st.get("arquivo") or "", "inicio": time.time(), "visto": True, "por": "fora",
+                 "chave": self._chave(peca)}
+        caminho = self._arquivo_local(atual)
+        if caminho:
+            atual.update(info_do_fatiado(caminho))
+        self._marcar_inicio(atual, st)
+        if peca:
+            log.info("impressão começada fora do Selecta: %s → %s%s", atual["gcode"], ", ".join(atual["pecas"]),
+                     " (provável)" if atual["provavel"] else "")
+        return atual
+
     def verificar(self):
         """Uma rodada do acompanhamento (o laço chama a cada poucos segundos)."""
         try:
@@ -712,11 +1073,19 @@ class KXBridge:
         agora = st["estado"]
         self._estado_ant = agora
         cfg = self.config
-        atual = (cfg["impressao_atual"] if cfg is not None else None) or None
+        atual = self._cfg("impressao_atual") or None
+        if (agora in ATIVOS and atual and not atual.get("visto") and st.get("arquivo") and atual.get("gcode")
+                and os.path.basename(str(st["arquivo"])).lower() != os.path.basename(str(atual["gcode"])).lower()):
+            # mandado pelo Selecta, mas a impressora começou outro arquivo (mandado por fora): vale o que ela imprime
+            log.warning("mandei %s, mas a impressora está imprimindo %s", atual.get("gcode"), st["arquivo"])
+            for p in atual.get("pecas") or ([atual["peca"]] if atual.get("peca") else []):
+                try:
+                    self.repo.fila_atualizar(p, {"Status": "fatiado"}, None, autor="programa", origem="KX-Bridge")
+                except Exception:  # noqa: BLE001
+                    log.exception("não consegui voltar %s para fatiado", p)
+            atual = None
         if agora in ATIVOS and not atual and cfg is not None:
-            # começou por outro caminho (Reggae Slicer, painel da impressora): acompanha mesmo assim
-            atual = {"peca": "", "arquivo": "", "gcode": st["arquivo"], "inicio": time.time(), "visto": True,
-                     "chave": self._chave("")}
+            atual = self._comecou_fora(st)
             cfg["impressao_atual"] = atual
         if agora in ATIVOS and atual:
             self._fins = 0
@@ -724,12 +1093,20 @@ class KXBridge:
                 # primeira vez que a ponte mostra a impressão andando: o tempo real conta daqui
                 atual["visto"] = True
                 atual["inicio"] = time.time()
+                self._marcar_inicio(atual, st)
                 if cfg is not None:
                     cfg["impressao_atual"] = atual
+            elif "prog_ini" not in atual:
+                self._marcar_inicio(atual, st)  # impressão acompanhada desde antes da princ-v21
         if agora in ATIVOS and atual:
             # princ-v13 (D3): guarda até onde chegou, para reconhecer o fim quando a ponte pula o "complete"
             atual["ult_prog"] = st.get("progresso") or 0
             atual["ult_camada"], atual["camadas"] = st.get("camada") or 0, st.get("camadas") or 0
+        if atual and atual.get("visto") and (agora in ATIVOS or agora in FIM):
+            # C5: o tempo da ponte; no "complete" ela ainda mostra o tempo final, que vale mais que a última leitura
+            dur = max(st.get("total_s") or 0, st.get("duracao_s") or 0)
+            if dur:
+                atual["dur_s"] = max(atual.get("dur_s") or 0, dur)
         if agora == "printing" and atual:
             try:
                 self._durante(st, atual)
@@ -746,26 +1123,93 @@ class KXBridge:
         if agora not in FIM_CERTO and not self._cancelar_pedido and self._fins < LEITURAS_FIM:
             return None  # um "standby" isolado no meio da impressão não encerra nada
         self._fins = 0
+        return self._fim(atual, agora)
+
+    def _historico(self, gcode):
+        """C3/C5: o último trabalho do histórico da ponte com esse arquivo, se ela tiver o /server/history/list do
+        Moonraker: {"resultado", "segundos"}. None se não tiver ou não achar."""
+        if not getattr(self, "url", None):
+            return None
+        try:
+            r = self._req("/server/history/list?limit=3&order=desc", prazo=3)
+        except ErroDados:
+            return None
+        jobs = r.get("jobs") if isinstance(r, dict) else None
+        alvo = os.path.basename(str(gcode or "")).lower()
+        for j in jobs if isinstance(jobs, list) else ():
+            if not isinstance(j, dict) or (alvo and os.path.basename(str(j.get("filename") or "")).lower() != alvo):
+                continue
+            fim = _num(j.get("end_time"))
+            if fim and abs(time.time() - fim) > 30 * 60:
+                continue  # é de outra vez que o mesmo arquivo foi impresso
+            return {"resultado": ESTADOS_HISTORICO.get(str(j.get("status") or "")),
+                    "segundos": _num(j.get("total_duration")) or _num(j.get("print_duration"))}
+        return None
+
+    def _fim(self, atual, agora):
+        cfg = self.config
         resultado = FIM[agora]
-        # princ-v13 (D3, conferido em 2026-11-26): no fim a v0.9.29 mostra "complete" só 2 a 4 s e volta para
-        # "standby"; a leitura de 5 em 5 s quase sempre perde. "standby" depois da última camada ou de 99% é fim.
-        if (agora == "standby" and not self._cancelar_pedido
-                and ((atual.get("ult_prog") or 0) >= 0.99
-                     or (atual.get("camadas") and (atual.get("ult_camada") or 0) >= atual["camadas"]))):
-            resultado = "concluída"
+        cancelou_aqui = self._cancelar_pedido
         self._cancelar_pedido = False
-        evento = {"resultado": resultado, "peca": atual.get("peca", ""), "arquivo": atual.get("arquivo", ""),
-                  "gcode": atual.get("gcode", ""), "minutos": round((time.time() - atual.get("inicio", time.time())) / 60),
-                  "quando": time.strftime("%Y-%m-%d %H:%M")}
+        ult_prog, ult_camada, camadas = atual.get("ult_prog") or 0, atual.get("ult_camada") or 0, atual.get("camadas") or 0
+        andou = ult_prog > (atual.get("prog_ini") or 0) + 0.005 or ult_camada > (atual.get("camada_ini") or 0)
+        decorrido = time.time() - (atual.get("inicio") or time.time())
+        dur = atual.get("dur_s") or 0
+        tempo_s, fonte = (dur, "ponte") if dur > 60 else (decorrido, "relógio do Selecta")
+        prev = atual.get("previsao_s") or 0
+        passou_metade = not prev or tempo_s >= METADE * prev
+        duvida = ""
+        # princ-v13 (D3, conferido em 2026-11-26): no fim a v0.9.29 mostra "complete" só 2 a 4 s e volta para
+        # "standby"; a leitura de 5 em 5 s quase sempre perde. "standby" depois da última camada ou de 99% é fim,
+        # desde que a impressão tenha andado (C3).
+        if agora == "standby" and not cancelou_aqui and (ult_prog >= 0.99 or (camadas and ult_camada >= camadas)):
+            if andou and passou_metade:
+                resultado = "concluída"
+            else:
+                duvida = ("a ponte mostrou o fim, mas a impressão não andou enquanto o Selecta olhava (contadores da "
+                          "impressão anterior?)" if not andou else
+                          f"a ponte mostrou o fim com {round(tempo_s / 60)} min, menos da metade dos "
+                          f"{round(prev / 60)} min previstos")
+        elif resultado == "concluída" and not andou and not passou_metade:
+            resultado = "cancelada"
+            duvida = "a ponte disse concluída, mas a impressão não andou e não chegou à metade do tempo previsto"
+        hist = self._historico(atual.get("gcode"))
+        if hist:
+            if hist.get("resultado") and hist["resultado"] != resultado:
+                log.info("o histórico da ponte diz %s (eu tinha %s)", hist["resultado"], resultado)
+                resultado, duvida = hist["resultado"], ""
+            if hist.get("segundos", 0) > 60:
+                tempo_s, fonte = hist["segundos"], "histórico da ponte"
+        # C2: mexer pelo painel ou calibrar aparece como "imprimindo" e não é impressão
+        if (atual.get("por") == "fora" and resultado != "falhou"
+                and (not atual.get("gcode") or (tempo_s < TOQUE_CURTO and ult_prog <= 0.001 and not ult_camada))):
+            log.info("ignorado (não é impressão): %s, %s s", atual.get("gcode") or "sem arquivo", round(tempo_s))
+            if cfg is not None:
+                cfg["impressao_atual"] = None
+            return None
+        caminho = self._arquivo_local(atual)
+        fios = filamentos_do_arquivo(caminho) if caminho else []
+        fator = 1.0 if resultado == "concluída" else max(0.0, min(1.0, ult_prog))
+        evento = {"resultado": resultado, "peca": atual.get("peca", ""), "pecas": atual.get("pecas") or
+                  ([atual["peca"]] if atual.get("peca") else []), "provavel": bool(atual.get("provavel")),
+                  "sugeridas": atual.get("sugeridas") or [], "arquivo": atual.get("arquivo", ""),
+                  "gcode": atual.get("gcode", ""), "minutos": round(tempo_s / 60), "fonte_tempo": fonte,
+                  "quando": time.strftime("%Y-%m-%d %H:%M"), "data": time.strftime("%Y-%m-%d"),
+                  "progresso": round(ult_prog, 3), "camada": ult_camada, "camadas": camadas,
+                  "temps": {"c1": atual.get("temps_c1"), "depois": atual.get("temps_depois")},
+                  "mapa": atual.get("mapa"), "consumo": consumo_do_fatiado(fios, atual.get("mapa"), self.rolos_slots(), fator),
+                  "gramas_fatiado": round(sum(f["gramas"] for f in fios), 2), "fator": round(fator, 3),
+                  "previsao_min": round(prev / 60) if prev else None, "trocas": atual.get("trocas") or 0,
+                  "duvida": duvida, "por": atual.get("por") or "selecta"}
         chave = atual.get("chave") or self._chave(atual.get("peca"))
         evento["chave"] = chave
         evento["foto"] = self._guardar_foto(PASTA_FOTOS, chave + "_fim.jpg")  # F4
         if atual.get("quadros"):
             threading.Thread(target=self._montar_video, args=(chave,), daemon=True).start()
         if cfg is not None:
-            cfg["impressao_evento"] = evento
+            self._novo_evento(evento)
             cfg["impressao_atual"] = None
-        log.info("impressão terminou: %s", evento)
+        log.info("impressão terminou: %s", {k: evento[k] for k in ("resultado", "peca", "gcode", "minutos", "duvida")})
         if self.avisos is not None:  # A11: Telegram, se configurado
             tipo = {"concluída": "terminou", "falhou": "falhou", "cancelada": "cancelada"}.get(evento["resultado"], "terminou")
             nome = evento["peca"] or evento["gcode"] or "impressão"
@@ -779,15 +1223,17 @@ class KXBridge:
         self._cancelar_pedido = False
         self._fins = 0
         peca = atual.get("peca", "")
-        evento = {"resultado": "não começou", "peca": peca, "arquivo": atual.get("arquivo", ""), "gcode": atual.get("gcode", ""),
-                  "minutos": 0, "quando": time.strftime("%Y-%m-%d %H:%M"), "cancelada": cancelada}
-        if peca:
+        pecas = atual.get("pecas") or ([peca] if peca else [])
+        evento = {"resultado": "não começou", "peca": peca, "pecas": pecas, "arquivo": atual.get("arquivo", ""),
+                  "gcode": atual.get("gcode", ""), "minutos": 0, "quando": time.strftime("%Y-%m-%d %H:%M"),
+                  "data": time.strftime("%Y-%m-%d"), "cancelada": cancelada, "chave": atual.get("chave") or self._chave(peca)}
+        for p in pecas:
             try:
-                self.repo.fila_atualizar(peca, {"Status": "fatiado"}, None, autor="programa", origem="KX-Bridge")
+                self.repo.fila_atualizar(p, {"Status": "fatiado"}, None, autor="programa", origem="KX-Bridge")
             except Exception:  # noqa: BLE001
-                log.exception("não consegui voltar %s para fatiado", peca)
+                log.exception("não consegui voltar %s para fatiado", p)
         if cfg is not None:
-            cfg["impressao_evento"] = evento
+            self._novo_evento(evento)
             cfg["impressao_atual"] = None
         log.warning("a impressora não começou: %s", evento)
         if self.avisos is not None and not cancelada:

@@ -112,21 +112,33 @@ async function abrirVisualizador(caminho) {
 
 function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
   const est = estimativaDe(r.ID);
-  const partesEst = est ? partesEstimativa(est['Gramas por cor']).filter((p) => corPorNome(p.cor)) : [];
+  // princ-v21 (C4): com o fim vindo da Kobra X, os gramas são os do próprio fatiado, no rolo de cada slot
+  const doFatiado = (extra.consumo || []).filter((c) => c.g > 0);
+  const partesEst = !doFatiado.length && est ? partesEstimativa(est['Gramas por cor']).filter((p) => corPorNome(p.cor)) : [];
   const cores = partesEst.length
     ? partesEst.map((p) => ({ c: corPorNome(p.cor), g: p.g }))
     : coresDoTexto(r['Filamento/cor']).map((c) => ({ c, g: '' }));
   // A07: o rolo de cada cor vem do slot do ACE (rolo ligado ao slot), senão o primeiro rolo aberto dessa cor
   const noSlot = Object.values(rolosDosSlots());
-  const linhasConsumo = cores.map(({ c, g }) => {
+  const linhasConsumo = doFatiado.length ? doFatiado.map((c) => linhaConsumo(c.rolo || '', fmtNum(c.g, 2))) : cores.map(({ c, g }) => {
     const ativos = linhas('filamentos').filter((f) => c.ids.includes(f.ID) && f.Status !== 'acabou');
     const doSlot = noSlot.find((id) => c.ids.includes(id));
     return linhaConsumo(doSlot || (ativos[0] || {}).ID || c.ids[0], g);
   });
+  // C6: a mesma peça já registrada (F03 e F22 foram registradas duas vezes)
+  const dia = extra.data || new Date().toLocaleDateString('sv-SE');
+  const jaReg = linhas('impressoes').filter((h) => h['Peça'] === r.ID && h.Resultado !== 'anulado');
+  const mesmoDia = jaReg.filter((h) => h.Data === dia);
+  const repetido = mesmoDia.length
+    ? `A ${esc(r.ID)} já tem registro em ${esc(dia)} (${mesmoDia.map((h) => `${esc(h.Resultado)}, ${esc(h['Tempo real'] || '?')}, ${esc(h.Gramas || '?')} g`).join('; ')}). Registre de novo só se foi outra impressão.`
+    : FILA_FIM.has(r.Status) && jaReg.length ? `A ${esc(r.ID)} já está como "${esc(r.Status)}" (último registro em ${esc(jaReg[jaReg.length - 1].Data)}). Registre de novo só se imprimiu outra vez.` : '';
+  const juntas = (extra.juntas || []).map(acharFila).filter(Boolean);
   abrirModal({
     titulo: `Registrar ${r.ID}`,
     sub: `${r['Peça']} · status atual: ${r.Status}${est ? ` · estimativa: ${est['Gramas por cor']}${est.Tempo ? ', ' + est.Tempo : ''}` : ''}`,
     corpo: `
+      ${repetido ? `<div class="faixa-aviso">${repetido}</div>` : ''}
+      ${extra.duvida ? `<div class="faixa-aviso">Confira: ${esc(extra.duvida)}.</div>` : ''}
       <div class="formulario">
         <label class="inteiro">Como foi
           <div class="escolha" id="reg-final">
@@ -138,7 +150,7 @@ function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
         <span></span>
         <label class="inteiro">Filamento gasto
           <div class="consumo-tabela" id="consumo">${(linhasConsumo.length ? linhasConsumo : [linhaConsumo('')]).join('')}</div>
-          <span class="dica">${partesEst.length ? 'Preenchido com a estimativa do fatiador; ajuste se pesou ou se parou no meio.' : 'Gramas por cor, do fatiador (tecla L na pré-visualização) ou da balança.'} Em branco = não desconta do estoque. Falha também gasta.</span>
+          <span class="dica">${doFatiado.length ? `Gramas do próprio fatiado${extra.fator != null && extra.fator < 1 ? `, proporcionais aos ${Math.round(extra.fator * 100)}% impressos` : ''}, no rolo de cada slot; ajuste se pesou.` : partesEst.length ? 'Preenchido com a estimativa do fatiador; ajuste se pesou ou se parou no meio.' : 'Gramas por cor, do fatiador (tecla L na pré-visualização) ou da balança.'} Em branco = não desconta do estoque. Falha também gasta.</span>
           <div><button class="botao pequeno" data-acao="consumo-mais" type="button">${ICONE.mais}Outro rolo</button></div>
         </label>
         <div class="inteiro formulario" id="reg-falha" style="grid-template-columns:1fr 1fr;${statusInicial === 'falhou' ? '' : 'display:none'}">
@@ -148,6 +160,8 @@ function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
             <input type="checkbox" id="reg-anotar" style="height:auto;accent-color:var(--lima)"> Anotar em <code>impressora.md</code>, em Problemas conhecidos e soluções</label>
         </div>
         <label class="inteiro">Nota<textarea id="reg-nota" placeholder="O que deu certo ou errado (opcional)">${esc(extra.nota || '')}</textarea></label>
+        <label>Data<input id="reg-data" type="date" value="${esc(dia)}"><span class="dica">Dia em que a impressão terminou.</span></label>
+        ${juntas.length ? `<label class="inteiro marcar-linha"><input type="checkbox" id="reg-juntas" checked> Registrar junto ${juntas.map((j) => `${esc(j.ID)} · ${esc(j['Peça'])}`).join(', ')} (mesma mesa: o estoque baixa uma vez e o tempo e os gramas se dividem pela estimativa)</label>` : ''}
       </div>`,
     acoes: [
       { rotulo: 'Cancelar' },
@@ -160,11 +174,13 @@ function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
           await salvar(() => api('/api/fila/registrar', {
             id: r.ID, status, tempo: $('#reg-tempo').value, consumo: consumoLido, nota: $('#reg-nota').value,
             motivo_falha: $('#reg-motivo').value, solucao: $('#reg-solucao').value, anotar_problema: $('#reg-anotar').checked,
-            fatiado: extra.fatiado || '',
+            fatiado: extra.fatiado || '', data: ($('#reg-data') || {}).value || '',
+            juntas: juntas.length && ($('#reg-juntas') || {}).checked ? juntas.map((j) => j.ID) : [],
             antes: { Status: r.Status, 'Observações': r['Observações'] },
           }), `${r.ID} registrada como ${status}.`);
           if (extra.aoRegistrar) extra.aoRegistrar();
-          setTimeout(() => abrirSugestoesProxima(r.ID), 400); // F6
+          // F6; na aba Próxima impressão (princ-v21) a própria tela já mostra a próxima peça
+          if (E.aba !== 'proxima') setTimeout(() => abrirSugestoesProxima(r.ID), 400);
           return true;
         },
       },

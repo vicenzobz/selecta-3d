@@ -155,6 +155,12 @@ function telaFatiador() {
         <label>Qualidade<select id="fat-processo" data-fat="processo">${opc(st.processos, proc)}</select></label>
         ${seletoresFil}
         ${escolhas.length > 1 ? `<div class="inteiro dica">${escolhas.length} cores no modelo: cada uma sai no filamento escolhido, na ordem dos slots (cor 1 no slot 1).</div>` : ''}` : ''}
+        ${(st.predefinicoes || []).length ? `<label>Predefinição<select id="fat-pred" data-fat="pred">${st.predefinicoes.map((p) => `<option value="${esc(p.id)}" ${p.id === (f.pred || '') ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select></label>
+        <label>Torre de purga<select id="fat-torre" data-fat="torre">
+          <option value="" ${!f.torre ? 'selected' : ''}>Como ${modo === 'projeto' ? 'o 3MF' : 'o perfil'}</option>
+          <option value="sim" ${f.torre === 'sim' ? 'selected' : ''}>Com torre (purga na torre; escuro → claro em dobro)</option>
+          <option value="nao" ${f.torre === 'nao' ? 'selected' : ''}>Sem torre (a impressora purga na rampa)</option></select></label>
+        <div class="inteiro dica">Placa: vãos em todo lugar e purga 1,3 (decisão de 27/11). Com torre, a purga do fatiador só vale com a opção "purga na torre" (29/11). Letra branca pode sair sem torre; letra escura em corpo claro, com torre se couber (28/11).</div>` : ''}
         <label class="inteiro">Peça da fila <span class="dica">opcional: para salvar o resultado como estimativa da peça</span>
           <select id="fat-peca" data-fat="peca"><option value="">nenhuma</option>
             ${ativas.map((r) => `<option value="${esc(r.ID)}" ${r.ID === peca ? 'selected' : ''}>${esc(r.ID)} · ${esc(curto(r['Peça'], 60))}${sugeridas.includes(r.ID) ? ' (usa este arquivo)' : ''}</option>`).join('')}</select>
@@ -177,7 +183,7 @@ function telaFatiador() {
     else if (t.status === 'erro') res = `<span class="etiqueta erro">erro</span><div class="linha-2 quebra">${esc(t.mensagem)}</div>`;
     else {
       const cores = partesDoFatiamento(t, r).map((p) => `${esc(p.cor)} ${fmtNum(p.g, 1)} g`).join(' · ');
-      res = `<b>${esc(t.tempo)}</b> · ${fmtNum(t.gramas_total, 1)} g · ${t.camadas} camadas<div class="linha-2">${cores}</div>`
+      res = `<b>${esc(t.tempo)}</b> · ${fmtNum(t.gramas_total, 1)} g · ${t.camadas} camadas${t.trocas ? ` · ${t.trocas} trocas de cor (fatiador ${esc(t.tempo_fatiador)} + 1,2 min por troca)` : ''}<div class="linha-2">${cores}</div>`
         + (t.salvo ? `<div class="linha-2"><span class="etiqueta menta">${esc(t.salvo)}</span></div>` : '')
         + (t.aviso_salvar ? `<div class="linha-2 quebra"><span class="etiqueta erro">${esc(t.aviso_salvar)}</span></div>` : '');
     }
@@ -224,6 +230,7 @@ async function fatiarAgora() {
     filamento: filamentos.find((a) => !a.startsWith('estoque/')) || st.padrao.filamento,
     peca: f.peca !== undefined ? f.peca : (filaDoArquivo(f.caminho).exatos[0] || ''),
     salvar: f.salvar !== '0',
+    predefinicao: f.pred || '', torre: f.torre || '', // princ-v21 (M4)
   };
   FAT.iniciando = true; // a barra aparece já no clique, antes de o servidor responder
   render();

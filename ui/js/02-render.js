@@ -28,7 +28,7 @@ function render() {
   const rolagem = $('#conteudo').scrollTop;
 
   renderMenu();
-  const tela = { painel: telaPainel, fila: telaFila, impressoes: telaImpressoes, estoque: telaEstoque, compras: telaCompras, projetos: telaProjetos, referencias: telaReferencias, pesquisa: telaPesquisa, arquivos: telaArquivos, fatiador: telaFatiador }[E.aba] || telaPainel;
+  const tela = { painel: telaPainel, proxima: telaProxima, fila: telaFila, impressoes: telaImpressoes, estoque: telaEstoque, compras: telaCompras, projetos: telaProjetos, referencias: telaReferencias, pesquisa: telaPesquisa, arquivos: telaArquivos, fatiador: telaFatiador }[E.aba] || telaPainel;
   const avisos = faixasDoApp() + (E.dados.avisos || []).map((a) => `<div class="faixa-aviso">${esc(a)}</div>`).join('');
   document.body.classList.toggle('remoto', !!E.dados.remoto);
   document.body.dataset.aba = E.aba; // D-f: título grande só no Painel
@@ -49,12 +49,13 @@ function renderMenu() {
   const faltaCor = previsao().lista.filter((c) => c.falta > 0).length;
   const faltaMat = linhas('materiais').filter((m) => statusMaterial(m).s === 'falta').length;
   const cont = { fila: ativos, estoque: (baixos + faltaCor) || '', compras: caminho || '', projetos: faltaMat || '' };
-  // D-e: no celular, barra embaixo com Painel, Fila, Kobra X, Estoque e Mais (o resto abre em "Mais")
-  const NO_CELULAR = new Set(['painel', 'fila', 'estoque']);
+  // D-e: no celular, barra embaixo com Painel, Próxima, Fila, Estoque, Kobra X e Mais (o resto abre em "Mais");
+  // princ-v21: "Próxima impressão" entrou na barra porque é a aba que a Cami usa no celular
+  const NO_CELULAR = new Set(['painel', 'proxima', 'fila', 'estoque']);
   const daVez = (ABAS.find((x) => x.id === E.aba) || {}).dentro || E.aba;
   $('#menu').innerHTML = ABAS.filter((a) => !a.dentro && (a.id !== 'fatiador' || !(E.dados && E.dados.remoto))).map((a) => `
     <button class="${a.id === daVez ? 'ativo' : ''} ${NO_CELULAR.has(a.id) ? '' : 'nao-celular'}" data-acao="aba" data-aba="${a.id}">
-      ${ICONE[a.id]}<span>${a.id === 'fatiador' ? nomeFatiador() : a.nome}</span>${cont[a.id] ? `<span class="contagem">${cont[a.id]}</span>` : ''}
+      ${ICONE[a.id]}${a.curto ? `<span class="nome-longo">${a.nome}</span><span class="nome-curto">${a.curto}</span>` : `<span>${a.id === 'fatiador' ? nomeFatiador() : a.nome}</span>`}${cont[a.id] ? `<span class="contagem">${cont[a.id]}</span>` : ''}
     </button>`).join('') + `
     <button class="so-celular" data-acao="aba-kx">${ICONE.impressoes}<span>Kobra X</span></button>
     <button class="so-celular ${NO_CELULAR.has(daVez) ? '' : 'ativo'}" data-acao="menu-mais">${ICONE.opcoes}<span>Mais</span></button>`;

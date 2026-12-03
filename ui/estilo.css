@@ -1015,3 +1015,46 @@ select.status { font-size: 11px; letter-spacing: .05em; padding-left: 10px; }
 .kx-ajustar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
 .mapa-slots .kx-slot-sel { min-width: 0; padding: 2px 6px; font-size: 12.5px; }
 .mapa-slots .kx-slot .kx-slot-sel { border: 0; background: transparent; color: inherit; }
+
+/* princ-v21 (M1): aba Próxima impressão, os passos da Cami */
+.proxima { max-width: 980px; }
+.prox-peca { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-bottom: 14px; background: var(--papel); color: var(--tinta); }
+.prox-peca .linha-2, .prox-peca .texto-cor { color: var(--tinta-2); }
+.prox-id { font: 400 22px/1.15 var(--display); }
+.prox-escolha { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: flex-start; margin-bottom: 14px; }
+.prox-variantes { display: flex; flex-direction: column; gap: 4px; }
+.prox-passos { list-style: none; margin: 0; padding: 0; }
+.prox-passo { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 14px; padding: 14px 0; border-top: 1px solid var(--linha); opacity: .72; }
+.prox-passo.agora { opacity: 1; }
+.prox-passo.agora .prox-n { background: var(--lima); color: var(--tinta-acento); }
+.prox-passo.feito { opacity: .55; }
+.prox-passo.feito .prox-n { background: var(--verde); color: var(--papel); }
+.prox-passo h3 { margin: 6px 0 6px; font-size: 17px; }
+.prox-passo p { margin: 4px 0 8px; font-size: 14.5px; line-height: 1.5; color: var(--texto); }
+.prox-n { width: 36px; height: 36px; display: grid; place-items: center; font: 400 17px/1 var(--display); background: var(--painel-3); color: var(--menta); }
+.prox-fim { display: flex; gap: 12px; align-items: flex-start; padding: 10px; margin: 6px 0; background: var(--painel-2); }
+.prox-foto { width: 120px; height: 90px; object-fit: cover; flex: none; }
+.prox-botoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.prox-troca { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; margin: 6px 0; background: var(--painel-2); border-left: 4px solid var(--lima); }
+.prox-troca .bolinha, .prox-slots .bolinha { display: inline-block; vertical-align: -3px; margin-right: 6px; }
+.prox-troca .slot-n { font: 400 15px/1 var(--display); }
+.prox-slots { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.prox-slots li.ruim { color: var(--vermelho); }
+.botao.grande { font-size: 17px; padding: 12px 22px; height: auto; }
+@media (max-width: 640px) {
+  .prox-passo { grid-template-columns: 34px minmax(0, 1fr); gap: 10px; }
+  .prox-n { width: 30px; height: 30px; font-size: 15px; }
+  .prox-fim { flex-direction: column; }
+  .prox-foto { width: 100%; height: auto; max-height: 240px; object-fit: contain; }
+  .botao.grande { width: 100%; }
+}
+/* princ-v21: escolhas de peça com nomes compridos não passam da borda no celular */
+#kx-fim-peca, .prox-escolha .seletor { width: 100%; max-width: 100%; text-overflow: ellipsis; }
+.formulario label:has(> #kx-fim-peca) { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.prox-escolha > label { display: grid; gap: 6px; flex: 1 1 280px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+/* princ-v21: nome curto da aba na barra do celular */
+.menu .nome-curto { display: none; }
+@media (max-width: 760px) {
+  .menu button span.nome-longo { display: none; }
+  .menu button span.nome-curto { display: block; }
+}

@@ -27,6 +27,8 @@ from xml.sax.saxutils import quoteattr
 
 from .dados import ARQ_ESTOQUE, ARQ_FILA, COLUNA_FATIADO, ErroDados, formatar_minutos, formatar_numero, hoje
 
+TROCA_MIN = 1.2  # o mesmo do kxbridge (M7)
+
 log = logging.getLogger("organizador")
 
 VERSAO_ORCA = "OrcaSlicer 2.5.2"
@@ -51,6 +53,20 @@ PLACA_PADRAO = "High Temp Plate"
 MESA_MINIMA = {"PLA": 50, "PETG": 60, "ABS": 80, "ASA": 80, "TPU": 30}
 RE_MESA = re.compile(r"^M1[49]0 S(\d+)", re.M)
 TORRE_NAO_CABE = "Prime tower is too close to others"  # princ-v17: aviso do fatiador quando a torre não cabe
+# princ-v21 (M4, revisão de 2026-12-02): predefinições com as decisões de fatiamento que as sessões aplicavam à mão.
+# Os fatiados da F09, F17 e F20 saíram com fator de purga 0,3 e vãos só em cima/embaixo, apesar da decisão de 27/11.
+PREDEFINICOES = {
+    "": {"nome": "Nenhuma (o perfil como está)", "ajustes": {}},
+    # decisão de 2026-11-27: placas com fator de purga 1,3 e preenchimento de vãos em todo lugar
+    "placa": {"nome": "Placa (vãos em todo lugar, purga 1,3)",
+              "ajustes": {"gap_fill_target": "everywhere", "flush_multiplier": ["1.3"]}},
+    # F17/F20: mesa de cavaletes com o perfil padrão; letra branca sai sem torre (decisão de 2026-11-28)
+    "cavaletes": {"nome": "Mesa de cavaletes (perfil padrão)", "ajustes": {}},
+}
+# com torre: a purga do fatiador só vale na Kobra X com purge_in_prime_tower (decisão de 2026-11-29); sem isso ela sai
+# comentada no G-code e quem purga é o firmware
+AJUSTES_TORRE = {"enable_prime_tower": "1", "purge_in_prime_tower": "1", "prime_tower_brim_width": "3"}
+ESCURO_PARA_CLARO = 2.0  # decisão de 2026-11-28/29: a troca de cor escura para clara purga o dobro (F14: 139 → 278)
 # filamento do estoque: "estoque/<nome do perfil>", um dos filamentos que a ponte grava em dados-orca
 PREFIXO_ESTOQUE = "estoque/"
 # chaves do perfil do estoque que não passam para o perfil completo montado para o fatiamento
@@ -67,6 +83,47 @@ def _norm(t):
 # numa peça verde e não dava para saber a ordem de carregar o ACE. Depois de fatiar, o Selecta grava a cor real.
 ARQ_FILAMENTOS_SELECTA = "Metadata/selecta_filamentos.json"
 RE_HEX = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def _luz(hexa):
+    m = re.fullmatch(r"#?([0-9A-Fa-f]{6})", str(hexa or "").strip())
+    if not m:
+        return None
+    r, g, b = (int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def purga_escuro_para_claro(matriz, cores, fator=ESCURO_PARA_CLARO):
+    """flush_volumes_matrix (n×n, linha = cor que sai, coluna = cor que entra) com a troca de cor escura para cor
+    clara multiplicada por `fator`. Cores sem hex ficam como estão."""
+    n = len(cores)
+    if not isinstance(matriz, list) or n < 2 or len(matriz) != n * n:
+        return matriz
+    nova = list(matriz)
+    for i, de in enumerate(cores):
+        for j, para in enumerate(cores):
+            ld, lp = _luz(de), _luz(para)
+            if i != j and ld is not None and lp is not None and ld < 0.3 and lp > 0.55:
+                try:
+                    nova[i * n + j] = str(int(round(float(matriz[i * n + j]) * fator)))
+                except (TypeError, ValueError):
+                    pass
+    return nova
+
+
+def ajustes_da_predefinicao(pred, torre):
+    """Chaves de configuração da predefinição (M4). torre: "sim" liga a torre com a purga dentro dela; "nao" desliga;
+    "" deixa como o perfil ou o projeto."""
+    if pred not in PREDEFINICOES:
+        raise ErroDados("predefinição desconhecida")
+    if torre not in ("", "sim", "nao"):
+        raise ErroDados("torre: use sim, nao ou vazio")
+    aj = dict(PREDEFINICOES[pred]["ajustes"])
+    if torre == "sim":
+        aj.update(AJUSTES_TORRE)
+    elif torre == "nao":
+        aj["enable_prime_tower"] = "0"
+    return aj
 
 
 def embutir_cores(arquivo, filamentos):
@@ -324,6 +381,7 @@ class Fatiador:
             "anycubic": bool(self.anycubic_exe()),
             "abrir_padrao": self.padrao_abrir(),
             "recentes": self.recentes(),  # B2: últimos fatiados, também depois de reabrir o programa
+            "predefinicoes": [{"id": k, "nome": v["nome"]} for k, v in PREDEFINICOES.items()],  # M4
         }
 
     def trabalho(self, jid):
@@ -378,6 +436,8 @@ class Fatiador:
         peca = str(dados.get("peca") or "")
         if peca and not re.fullmatch(r"F\d{2,}", peca):
             raise ErroDados("peça inválida")
+        pred, torre = str(dados.get("predefinicao") or ""), str(dados.get("torre") or "")
+        ajustes = ajustes_da_predefinicao(pred, torre)
         with self.trava:
             if self.ocupado:
                 raise ErroDados("já tem um fatiamento em andamento; espere terminar")
@@ -388,6 +448,7 @@ class Fatiador:
                    "filamento": dados.get("filamento") if modo == "perfil" else "",
                    "escolhas": escolhas,
                    "salvar": bool(dados.get("salvar")) and bool(peca),
+                   "predefinicao": pred, "torre": torre, "ajustes": ajustes,
                    "status": "fatiando", "mensagem": "Fatiando…", "inicio": time.time()}
             self.trabalhos[jid] = job
         threading.Thread(target=self._rodar, args=(jid, exe, modelo, modo, processo, filamento, escolhas), daemon=True).start()
@@ -407,8 +468,9 @@ class Fatiador:
             return [CORTE_PADRAO if str(v) in ("0", "") else v for v in valor]
         return CORTE_PADRAO if str(valor) in ("0", "") else valor
 
-    def _copiar_projeto(self, origem, destino):
-        """Cópia do 3MF com a correção do `retraction_distances_when_cut` (o original não é tocado)."""
+    def _copiar_projeto(self, origem, destino, ajustes=None):
+        """Cópia do 3MF com a correção do `retraction_distances_when_cut` e os ajustes da predefinição (M4);
+        o original não é tocado. Com a torre ligada, a troca de escuro para claro purga o dobro."""
         with zipfile.ZipFile(origem) as zin, zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 conteudo = zin.read(item.filename)
@@ -416,20 +478,28 @@ class Fatiador:
                     cfg = json.loads(conteudo.decode("utf-8"))
                     if "retraction_distances_when_cut" in cfg:
                         cfg["retraction_distances_when_cut"] = self._corrigir_corte(cfg["retraction_distances_when_cut"])
+                    if ajustes:
+                        cfg.update(ajustes)
+                        if ajustes.get("purge_in_prime_tower") == "1" and isinstance(cfg.get("filament_colour"), list):
+                            cfg["flush_volumes_matrix"] = purga_escuro_para_claro(cfg.get("flush_volumes_matrix"),
+                                                                                  cfg["filament_colour"])
                     conteudo = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
                 zout.writestr(item, conteudo)
 
     @staticmethod
-    def _processo_com_placa(processo, pasta_tmp):
-        """Cópia do perfil de processo com a placa PEI, se ele não disser outra (sem isso a mesa sai a 35 °C)."""
+    def _processo_com_placa(processo, pasta_tmp, ajustes=None):
+        """Cópia do perfil de processo com a placa PEI, se ele não disser outra (sem isso a mesa sai a 35 °C),
+        e os ajustes da predefinição (M4)."""
         try:
             with open(processo, encoding="utf-8") as f:
                 cfg = json.load(f)
         except (OSError, ValueError):
             return processo
-        if cfg.get("curr_bed_type") and cfg["curr_bed_type"] != "Cool Plate":
+        if cfg.get("curr_bed_type") and cfg["curr_bed_type"] != "Cool Plate" and not ajustes:
             return processo
-        cfg["curr_bed_type"] = PLACA_PADRAO
+        if not cfg.get("curr_bed_type") or cfg["curr_bed_type"] == "Cool Plate":
+            cfg["curr_bed_type"] = PLACA_PADRAO
+        cfg.update(ajustes or {})
         destino = os.path.join(pasta_tmp, "processo_" + os.path.basename(processo))
         with open(destino, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
@@ -476,7 +546,7 @@ class Fatiador:
             cmd = list(exe) + ["--datadir", self.dados_orca]
             if modo == "projeto":
                 entrada = os.path.join(tmp, base + ".3mf")
-                self._copiar_projeto(modelo, entrada)
+                self._copiar_projeto(modelo, entrada, job.get("ajustes"))
             else:
                 if self._materiais_3mf(modelo) and not self._configuracao_do_projeto(modelo):
                     entrada = os.path.join(tmp, base + ".3mf")
@@ -489,7 +559,7 @@ class Fatiador:
                 # menos escolhas que cores (a tela ainda não tinha lido as cores): repete a última
                 arquivos += arquivos[-1:] * (self._quantos_filamentos(modelo) - len(arquivos))
                 filamento = arquivos[0]
-                proc_placa = self._processo_com_placa(processo, tmp)
+                proc_placa = self._processo_com_placa(processo, tmp, job.get("ajustes"))
                 cmd += ["--load-settings", f"{os.path.join(self.perfis, 'maquina', 'kobra_x_04.json')};{proc_placa}",
                         "--load-filaments", ";".join(arquivos), "--orient", "0"]
                 # STL ou 3MF de outra impressora: arruma na mesa da Kobra X; 3MF da Kobra X: mantém a posição
@@ -678,9 +748,16 @@ class Fatiador:
                 perfil = f"{nomes_p.get(job['processo'], '')}, {fils}"
             programa = self.programa() or VERSAO_ORCA
             purga = job.get("purga_g")
-            self.repo.estimativa_salvar(peca, gramas, job.get("tempo", ""), f"{programa} (Selecta 3D)",
+            trocas = job.get("trocas") or 0
+            pred = PREDEFINICOES.get(job.get("predefinicao") or "", {}).get("nome", "")
+            self.repo.estimativa_salvar(peca, gramas, job.get("tempo", ""),
+                                        f"{programa} (Selecta 3D)" + (" + trocas" if trocas else ""),
                                         f"Arquivo `{job['arquivo']}`; {perfil}; {job.get('camadas', 0)} camadas"
-                                        + (f"; purga {formatar_numero(purga)} g" if purga else "") + ".")
+                                        + (f"; purga {formatar_numero(purga)} g" if purga else "")
+                                        + (f"; fatiador {job.get('tempo_fatiador')} + {trocas} trocas × 1,2 min" if trocas else "")
+                                        + (f"; predefinição {pred}" if job.get("predefinicao") else "")
+                                        + ({"sim": "; com torre e purga na torre", "nao": "; sem torre"}.get(job.get("torre") or "", ""))
+                                        + ".")
             feito = "estimativa salva"
             status = r.get("Status", "")
             tem_coluna = COLUNA_FATIADO in r  # A02: caminho do fatiado na coluna própria (as crases ficam de reserva)
@@ -856,11 +933,23 @@ class Fatiador:
                 cores = []
         filamentos = [{"id": i, "gramas": round(g, 2), "hex": (cores[i - 1] if 0 < i <= len(cores) else "")}
                       for i, g in sorted(por_fil.items()) if g > 0]
-        mins = int(round(segundos / 60))
+        # princ-v21 (M7): cada troca de filamento leva ~1,2 min a mais do que o fatiador conta (F14: 75 trocas, 1h27)
+        trocas = self._trocas(pasta)
+        mins = int(round(segundos / 60 + TROCA_MIN * trocas))
         return {"segundos": round(segundos), "tempo": formatar_minutos(mins) if segundos else "",
+                "tempo_fatiador": formatar_minutos(int(round(segundos / 60))) if segundos else "", "trocas": trocas,
                 "camadas": camadas, "filamentos": filamentos,
                 "gramas_total": round(sum(f["gramas"] for f in filamentos), 2),
                 "purga_g": self._purga(pasta)}
+
+    @staticmethod
+    def _trocas(pasta):
+        from .kxbridge import info_do_fatiado  # aqui dentro: o kxbridge não depende do fatiador
+        try:
+            nome = next((n for n in os.listdir(pasta) if n.lower().endswith(".gcode.3mf")), None)
+        except OSError:
+            return 0
+        return info_do_fatiado(os.path.join(pasta, nome))["trocas"] if nome else 0
 
     # F8: gramas gastos nas trocas de cor (purga e torre), lidos dos comentários do G-code fatiado
     RE_PURGA = [re.compile(r";\s*total filament used for wipe tower \[g\]\s*=\s*([\d.]+)", re.I),

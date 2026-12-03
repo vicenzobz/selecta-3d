@@ -257,6 +257,9 @@ QUEM = "usuário"
 AUTORES = ("usuário", "programa", "fila", "trabalho", "principal")
 # A02: coluna com o caminho do arquivo fatiado (.gcode.3mf); as crases das Observações ficam só de reserva
 COLUNA_FATIADO = "Fatiado"
+# princ-v21 (C7): o rolo de cada slot do ACE fica na coluna Local do estoque ("Kobra X, slot 3"), não só no config.json
+RE_LOCAL_SLOT = re.compile(r"kobra\s*x\W{0,4}slot\s*([1-8])", re.I)
+GUARDAR_ROLO = "caixas 12 L"
 
 
 def autor_valido(autor):
@@ -869,10 +872,15 @@ class Repositorio:
             return {"id": reg["ID"]}
 
     def fila_registrar(self, id_peca, status, tempo, consumo, nota, antes,
-                       motivo_falha="", solucao="", anotar_problema=False, fatiado=""):
+                       motivo_falha="", solucao="", anotar_problema=False, fatiado="", data="", juntas=()):
+        """data: dia em que a impressão terminou (AAAA-MM-DD; padrão hoje), para o fim da madrugada registrado de
+        manhã. juntas (M3): outras peças da mesma mesa; o estoque baixa uma vez e o tempo e os gramas se dividem
+        pela estimativa de cada peça (sem estimativa de todas, ficam inteiros na primeira)."""
         if status not in ("concluído", "falhou"):
             raise ErroDados("status final deve ser 'concluído' ou 'falhou'")
+        dia = data if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", str(data or "")) else hoje()
         consumo = [c for c in (consumo or []) if numero(c.get("gramas")) and numero(c.get("gramas")) > 0]
+        juntas = [j for j in dict.fromkeys(str(x or "").strip() for x in (juntas or ())) if j and j != id_peca]
         with TRAVA:
             self.garantir_estrutura()
             # 1) confere tudo antes de gravar qualquer coisa
@@ -880,6 +888,9 @@ class Repositorio:
             tab_f = doc_f.tabela("Fila")
             i = self._indice(tab_f, {"id": id_peca}, antes)
             self._conferir_antes(tab_f, i, antes, id_peca)
+            for j in juntas:
+                if tab_f.achar("ID", j) < 0:
+                    raise ErroConflito(f"{j} não existe mais no arquivo")
             doc_e = None
             if consumo:
                 doc_e = self._doc(ARQ_ESTOQUE)
@@ -891,7 +902,9 @@ class Repositorio:
                     if numero(tab_r.linhas[k][tab_r.indice_coluna("Restante (g)")]) is None:
                         raise ErroDados(f"rolo {c.get('id')} está sem o peso restante (?); pese e ajuste antes")
             doc_i = self._doc(ARQ_IMPRESSOES)
-            est = {r["Peça"]: r for r in doc_i.tabela("Estimativas").registros()}.get(id_peca, {})
+            ests = doc_i.tabela("Estimativas").registros()
+            # a mesma linha que a tela mostra e que estimativa_salvar troca: a primeira da peça
+            est_de = lambda p: next((r for r in ests if r.get("Peça") == p), {})  # noqa: E731
             # o estoque é gravado primeiro: tudo o que os passos seguintes usam tem que existir antes dele,
             # senão o rolo baixaria e o registro pararia no meio (e registrar de novo baixaria duas vezes)
             try:
@@ -933,29 +946,44 @@ class Repositorio:
                     cor = reg.get("Cor", "")
                     detalhes.append(f"{cor} {formatar_numero(g)} g")
                     rolos.append(f"{c['id']} {formatar_numero(g)} g")
-                    movs.append([hoje(), f"{c['id']} ({cor})", f"−{formatar_numero(g)} g",
-                                 f"{id_peca} {status}", QUEM])
+                    movs.append([dia, f"{c['id']} ({cor})", f"−{formatar_numero(g)} g",
+                                 f"{'+'.join([id_peca] + juntas)} {status}", QUEM])
                 tab_r.aplicar()
                 tab_m = doc_e.tabela("Movimentações")
                 tab_m.linhas.extend(movs)
                 tab_m.aplicar()
                 self._gravar(ARQ_ESTOQUE, doc_e)
 
-            # 3) histórico de impressões
+            # 3) histórico de impressões (M3: uma linha por peça da mesa, com a parte de cada uma)
             mins = minutos(tempo)
+            pecas = [id_peca] + juntas
+            pesos = [sum(g or 0 for _, g in gramas_por_cor(est_de(p).get("Gramas por cor"))) for p in pecas]
+            dividir = len(pecas) > 1 and all(w > 0 for w in pesos)
+            partes = [w / sum(pesos) for w in pesos] if dividir else [1.0] + [0.0] * len(juntas)
             tab_h = doc_i.tabela("Impressões")
-            tab_h.linhas.append(tab_h.registro_para_celulas({
-                "Data": hoje(),
-                "Peça": id_peca,
-                "Resultado": status,
-                "Tempo estimado": limpar(est.get("Tempo", "")),
-                "Tempo real": formatar_minutos(mins) if mins is not None else limpar(tempo),
-                "Gramas": formatar_numero(total) if total else "",
-                "Custo (R$)": (f"{custo:.2f}".replace(".", ",") if custo_ok else "?") if total else "",
-                "Rolos": "; ".join(rolos),
-                "Motivo da falha": limpar(motivo_falha) if status == "falhou" else "",
-                "Observações": limpar(nota),
-            }))
+            for n, (p, parte) in enumerate(zip(pecas, partes)):
+                g_p, m_p = total * parte, (int(round(mins * parte)) if mins is not None else None)
+                if len(pecas) == 1:
+                    obs_p = limpar(nota)
+                else:
+                    mesa = (f"mesa com {'+'.join(pecas)}: {formatar_numero(round(total, 2))} g"
+                            + (f", {formatar_minutos(mins)}" if mins is not None else "")
+                            + (f"; esta peça {round(parte * 100)}% pela estimativa" if dividir else
+                               ("; tudo nesta linha (falta estimativa de alguma peça)" if n == 0 else "; tudo na linha da " + id_peca)))
+                    obs_p = (limpar(nota).rstrip(".") + ". " if limpar(nota) else "") + mesa + "."
+                tab_h.linhas.append(tab_h.registro_para_celulas({
+                    "Data": dia,
+                    "Peça": p,
+                    "Resultado": status,
+                    "Tempo estimado": limpar(est_de(p).get("Tempo", "")),
+                    "Tempo real": (formatar_minutos(m_p) if m_p else "") if mins is not None and (dividir or n == 0)
+                    else (limpar(tempo) if n == 0 else ""),
+                    "Gramas": formatar_numero(round(g_p, 2)) if g_p else "",
+                    "Custo (R$)": ((f"{custo * parte:.2f}".replace(".", ",") if custo_ok else "?") if g_p else ""),
+                    "Rolos": "; ".join(rolos) if n == 0 else "",
+                    "Motivo da falha": limpar(motivo_falha) if status == "falhou" else "",
+                    "Observações": obs_p,
+                }))
             tab_h.aplicar()
             self._gravar(ARQ_IMPRESSOES, doc_i)
 
@@ -965,7 +993,7 @@ class Repositorio:
                     doc_p = self._doc(ARQ_IMPRESSORA)
                     tab_p = doc_p.tabela("Problemas conhecidos e soluções")
                     tab_p.linhas.append(tab_p.registro_para_celulas({
-                        tab_p.cabecalho[0]: f"{limpar(motivo_falha)} ({hoje()}, {id_peca})",
+                        tab_p.cabecalho[0]: f"{limpar(motivo_falha)} ({dia}, {id_peca})",
                         tab_p.cabecalho[1]: limpar(solucao) or "a investigar",
                     }))
                     tab_p.aplicar()
@@ -986,7 +1014,7 @@ class Repositorio:
                 resumo.append(f"{formatar_numero(total)} g ({', '.join(detalhes)})")
             if status == "falhou" and limpar(motivo_falha):
                 resumo.append(f"motivo: {limpar(motivo_falha)}")
-            frase = f"Impressão registrada em {hoje()}: {', '.join(resumo)}."
+            frase = f"Impressão registrada em {dia}: {', '.join(resumo)}."
             if limpar(nota):
                 frase += f" {limpar(nota).rstrip('.')}."
             obs = tab_f.linhas[i][col_o].strip()
@@ -998,10 +1026,74 @@ class Repositorio:
                 if tab_f.linhas[i][col_fat].strip("`").strip() != fat:
                     tab_f.linhas[i][col_fat] = f"`{fat}`"
                     mudou_cols.append(COLUNA_FATIADO)
+            for j in juntas:
+                k = tab_f.achar("ID", j)
+                velho_j = tab_f.linhas[k][col_s]
+                tab_f.linhas[k][col_s] = status
+                frase_j = f"Impressa na mesa da {id_peca} em {dia} ({status}); tempo e gramas no registro da {id_peca}."
+                obs_j = tab_f.linhas[k][col_o].strip()
+                tab_f.linhas[k][col_o] = (obs_j + " " + frase_j).strip()
+                self._registrar_historico(doc_f, j, f"Status: {velho_j} → {status} (pelo programa). {frase_j}")
             tab_f.aplicar()
             self._registrar_historico(doc_f, id_peca, f"Status: {velho} → {status} (pelo programa). {frase}")
             self._gravar(ARQ_FILA, doc_f)
-            return {"mudou": mudou_cols, "gramas": total, "custo": custo if custo_ok else None}
+            return {"mudou": mudou_cols, "gramas": total, "custo": custo if custo_ok else None, "juntas": juntas}
+
+    # ------------------------------------------------------------ rolo em cada slot do ACE (C7)
+    def rolos_nos_slots(self):
+        """{"1": "R08", …} pela coluna Local do estoque ("Kobra X, slot 1"). Vazio se o estoque não disser."""
+        try:
+            regs = self._doc(ARQ_ESTOQUE).tabela("Filamentos").registros()
+        except (ErroDados, md.TabelaNaoEncontrada, KeyError):
+            return {}
+        saida = {}
+        for r in regs:
+            m = RE_LOCAL_SLOT.search(r.get("Local") or "")
+            if m and r.get("ID") and r.get("Status") != "acabou":
+                saida.setdefault(m.group(1), r["ID"])
+        return saida
+
+    def estoque_slot(self, slot, rolo, guardar_em=GUARDAR_ROLO):
+        """O rolo `rolo` entrou no slot `slot` do ACE (rolo "" = o slot ficou vazio). O que estava nesse slot vai
+        para `guardar_em`. Grava Local e Status no estoque, com uma nota curta e datada nas Observações."""
+        slot = str(slot)
+        rolo = str(rolo or "").strip().upper()
+        with TRAVA:
+            doc = self._doc(ARQ_ESTOQUE)
+            tab = doc.tabela("Filamentos")
+            col_l, col_s, col_o = (tab.indice_coluna(c) for c in ("Local", "Status", "Observações"))
+            k = -1
+            if rolo:
+                k = tab.achar("ID", rolo)
+                if k < 0:
+                    raise ErroDados(f"rolo {rolo} não existe em estoque.md")
+                if tab.linhas[k][col_s] == "acabou":
+                    raise ErroDados(f"o rolo {rolo} está marcado como acabou")
+            mudou = []
+            for n, linha in enumerate(tab.linhas):
+                m = RE_LOCAL_SLOT.search(linha[col_l])
+                if n != k and m and m.group(1) == slot:
+                    linha[col_l] = guardar_em
+                    if linha[col_s] == "na impressora":
+                        linha[col_s] = "aberto"
+                    linha[col_o] = (linha[col_o].strip() + f" {hoje()} (Selecta 3D): saiu do slot {slot}.").strip()
+                    mudou.append(linha[0])
+            if k >= 0:
+                linha = tab.linhas[k]
+                m = RE_LOCAL_SLOT.search(linha[col_l])
+                if not (m and m.group(1) == slot):
+                    de = f", vindo do slot {m.group(1)}" if m else ""
+                    linha[col_l] = f"Kobra X, slot {slot}"
+                    linha[col_s] = "na impressora"
+                    linha[col_o] = (linha[col_o].strip() + f" {hoje()} (Selecta 3D): no slot {slot}{de}.").strip()
+                    mudou.append(rolo)
+                elif linha[col_s] != "na impressora":
+                    linha[col_s] = "na impressora"
+                    mudou.append(rolo)
+            if mudou:
+                tab.aplicar()
+                self._gravar(ARQ_ESTOQUE, doc)
+            return {"mudou": mudou}
 
     # ------------------------------------------------------------ estimativas
     def estimativa_salvar(self, id_peca, gramas, tempo, fonte, obs):

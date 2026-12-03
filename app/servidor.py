@@ -4,9 +4,11 @@ O servidor principal só aceita o próprio PC (127.0.0.1). O acesso pelo celular
 segundo servidor na rede de casa, ligado e desligado pelo usuário na tela "Celular".
 """
 import collections
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -18,6 +20,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .dados import LOJAS, SITES, ErroConflito, ErroDados
+from .proxima import Proxima
 
 log = logging.getLogger("organizador")
 
@@ -178,7 +181,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
         "/api/fila/adicionar": lambda d: repo.fila_adicionar(d.get("campos")),
         "/api/fila/registrar": lambda d: repo.fila_registrar(
             d["id"], d.get("status"), d.get("tempo"), d.get("consumo"), d.get("nota"), d.get("antes"),
-            d.get("motivo_falha", ""), d.get("solucao", ""), bool(d.get("anotar_problema")), d.get("fatiado", "")),
+            d.get("motivo_falha", ""), d.get("solucao", ""), bool(d.get("anotar_problema")), d.get("fatiado", ""),
+            d.get("data", ""), d.get("juntas") or ()),
         "/api/estimativa/salvar": lambda d: repo.estimativa_salvar(
             d["peca"], d.get("gramas"), d.get("tempo"), d.get("fonte"), d.get("obs")),
         "/api/tabela/atualizar": lambda d: repo.tabela_atualizar(
@@ -225,6 +229,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
         })
     # mexem em arquivos do PC: só valem para quem chama do próprio PC (a extensão fala com o 127.0.0.1)
     rotas_so_neste_pc = {"/api/baixados/receber"}
+    # M5: pelo celular, só quem está no Wi-Fi de casa (o Tailscale chega pelo 127.0.0.1 com cabeçalhos próprios)
+    rotas_rede_de_casa = {"/api/proxima/imprimir"}
     if baixados is not None:
         rotas_locais.add("/api/baixados/baixar")
         rotas_post.update({
@@ -248,13 +254,26 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             "/api/impressora/pausar": lambda d: kx.pausar(),
             "/api/impressora/continuar": lambda d: kx.continuar(),
             "/api/impressora/cancelar": lambda d: kx.cancelar(),
-            "/api/impressora/visto": lambda d: kx.visto(),
+            "/api/impressora/visto": lambda d: kx.visto(d.get("chave")),
             "/api/impressora/primeiro-dia": lambda d: kx.marcar_primeiro_dia(d.get("passo") or "", d.get("valor")),
             "/api/impressora/rolo-slot": lambda d: kx.ligar_rolo(d.get("slot"), d.get("rolo")),
             "/api/impressora/camada1-visto": lambda d: kx.camada1_visto(),
             "/api/impressora/timelapse": lambda d: kx.configurar_timelapse(d.get("ligado"), d.get("minutos")),
         })
         rotas_locais.add("/api/impressora/timelapse")
+        # princ-v21 (M1): "Próxima impressão" para a Cami e para o comando local das sessões. M5 (usuário, 03/12):
+        # pelo celular também, mas só na rede de casa (não pelo Tailscale); a conferência de slots é a mesma.
+        prox = Proxima(repo, kx)
+        rotas_post.update({
+            "/api/proxima/plano": lambda d: prox.plano(d.get("peca") or None, d.get("arquivo") or None),
+            "/api/proxima/trocar": lambda d: prox.trocar(d.get("slot"), d.get("rolo")),
+            "/api/proxima/imprimir": lambda d: prox.imprimir(d.get("peca") or None, d.get("arquivo") or None,
+                                                             bool(d.get("conferido"))),
+            "/api/proxima/registrar": lambda d: prox.registrar(d.get("chave"), d.get("peca") or None,
+                                                               d.get("deu_certo", True) is not False, d.get("motivo", ""),
+                                                               d.get("nota", ""), d.get("consumo"),
+                                                               bool(d.get("confirmar_peca"))),
+        })
     if fatiador is not None:
         rotas_post.update({
             "/api/fatiador/fatiar": lambda d: fatiador.fatiar(d),
@@ -290,6 +309,22 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(corpo)
+
+        def _rede_de_casa(self):
+            """O pedido veio de um aparelho do Wi-Fi de casa (ou do próprio PC), não do Tailscale nem da internet."""
+            if any(k.lower().startswith(("tailscale-", "x-forwarded-", "forwarded")) for k in self.headers.keys()):
+                return False
+            if (self.headers.get("Host") or "").split(":")[0].lower().endswith(".ts.net"):
+                return False
+            try:
+                ip = ipaddress.ip_address(self.client_address[0])
+            except ValueError:
+                return False
+            if getattr(ip, "ipv4_mapped", None):
+                ip = ip.ipv4_mapped
+            if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):  # endereços do Tailscale
+                return False
+            return ip.is_private
 
         def _token_ok(self, consulta):
             dado = self.headers.get("X-Token") or (consulta.get("t") or [""])[0]
@@ -342,7 +377,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
                 if caminho == "/api/impressora":
                     if kx is None:
                         return self._json(404, {"erro": "impressora indisponível"})
-                    return self._executar(lambda: {**kx.estado(), "remoto": remoto})
+                    return self._executar(lambda: {**kx.estado(), "remoto": remoto,
+                                                    "rede_de_casa": not remoto or self._rede_de_casa()})
                 if caminho == "/api/impressora/foto":
                     if kx is None:
                         return self._json(404, {"erro": "impressora indisponível"})
@@ -481,6 +517,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
                 return self._json(403, {"erro": "essa ação só funciona na janela do PC"})
             if url.path in rotas_so_neste_pc and self.client_address[0] not in ("127.0.0.1", "::1"):
                 return self._json(403, {"erro": "essa ação só funciona no próprio PC"})
+            if url.path in rotas_rede_de_casa and remoto and not self._rede_de_casa():
+                return self._json(403, {"erro": "imprimir pelo celular só funciona no Wi-Fi de casa, não pelo Tailscale"})
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 dados = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
@@ -516,7 +554,9 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             if url.path == "/api/janela":  # outra cópia aberta pede para mostrar a janela desta
                 if ao_mostrar is None:
                     return self._json(404, {"erro": "indisponível"})
-                return self._executar(lambda: (ao_mostrar(), {"ok": True})[1])
+                aba = str(dados.get("aba") or "")
+                aba = aba if re.fullmatch(r"[a-z]{2,20}", aba) else ""  # princ-v21: atalho da Cami abre a aba certa
+                return self._executar(lambda: (ao_mostrar(aba) if aba else ao_mostrar(), {"ok": True})[1])
             if url.path == "/api/inicializacao":
                 if inicializacao is None:
                     return self._json(404, {"erro": "indisponível"})

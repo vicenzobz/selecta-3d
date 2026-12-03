@@ -37,7 +37,8 @@ async function atualizarImpressora() {
   }
   // F7: foto da 1ª camada (placas e peças grandes)
   const c1 = IMP.estado && IMP.estado.camada1;
-  if (c1 && IMP.notifC1 !== c1.quando) {
+  // princ-v21 (O2): a foto da 1ª camada sai sempre; o aviso só nas placas, peças grandes e peças que não sei
+  if (c1 && c1.avisar !== false && IMP.notifC1 !== c1.quando) {
     IMP.notifC1 = c1.quando;
     const rc = c1.peca ? acharFila(c1.peca) : null;
     notificar('Confira a 1ª camada', `${rc ? `${rc.ID} · ${rc['Peça']}` : 'Kobra X'}: a 1ª camada terminou. Veja a foto e pause se não estiver grudando bem.`);
@@ -49,13 +50,15 @@ async function atualizarImpressora() {
     IMP.notifDet = dev.quando;
     notificar('Possível falha na impressão', `${dev.peca || 'Kobra X'}: ${dev.pausou ? 'pausei a impressão' : 'NÃO consegui pausar'}. Confira a câmera.`);
   }
-  if (ev && IMP.notificado !== ev.quando) {
-    IMP.notificado = ev.quando;
+  if (ev && IMP.notificado !== chaveFim(ev)) {
+    IMP.notificado = chaveFim(ev);
     const r = ev.peca ? acharFila(ev.peca) : null;
     if (ev.resultado === 'não começou') notificar('A Kobra X não começou', `${r ? `${r.ID} · ${r['Peça']}` : (ev.gcode || 'arquivo')}: confira a tela da impressora.`);
     else notificar(`Impressão ${ev.resultado}`, `${r ? `${r.ID} · ${r['Peça']}` : (ev.gcode || 'Kobra X')} · ${minutosTexto(ev.minutos)}`);
   }
-  if (ev && IMP.avisado !== ev.quando && !modalAberto()) { IMP.avisado = ev.quando; avisarFimKX(ev); }
+  // na aba Próxima impressão o fim aparece nos passos, sem janela por cima
+  if (ev && IMP.avisado !== chaveFim(ev) && !modalAberto() && E.aba !== 'proxima') { IMP.avisado = chaveFim(ev); avisarFimKX(ev); }
+  if (E.aba === 'proxima' && typeof pintarProxima === 'function') pintarProxima();
 }
 setInterval(() => { if (!document.hidden) atualizarImpressora(); }, 5000);
 setTimeout(atualizarImpressora, 1500);
@@ -135,7 +138,7 @@ function htmlImpressora() {
           ${p.estado === 'paused' || (ativa && st.pausa_pedida) ? '<button class="botao pequeno primario" data-acao="kx-continuar">Continuar</button>' : ''}
           ${p.estado === 'printing' && st.pausa_pedida ? '<span class="fraco">Pausa pedida (a ponte ainda diz "imprimindo"). Se já continuou pela tela da impressora, clique em Continuar para o cartão voltar ao normal.</span>' : ''}
           ${ativa || esperando ? '<button class="botao pequeno perigo" data-acao="kx-cancelar">Cancelar</button>' : ''}
-          ${st.evento ? `<button class="botao pequeno primario" data-acao="kx-registrar-fim">${naoComecou ? 'A impressora não começou: ver o que fazer' : 'Registrar a impressão que terminou'}</button>` : ''}
+          ${st.evento ? `<button class="botao pequeno primario" data-acao="kx-registrar-fim">${naoComecou ? 'A impressora não começou: ver o que fazer' : 'Registrar a impressão que terminou'}${(st.eventos || []).length > 1 ? ` (${st.eventos.length} na lista)` : ''}</button>` : ''}
           ${!remoto ? `<label class="alternar"><input type="checkbox" id="kx-auto" ${st.auto ? 'checked' : ''}>Ligar junto com o Selecta 3D</label>` : ''}
           ${!remoto && st.ligada_por_nos && !ativa ? '<button class="botao pequeno" data-acao="kx-desligar">Desligar a ponte</button>' : ''}
           ${roteiroConcluido() ? `<button class="botao pequeno" data-acao="avisos">Avisos</button>
@@ -790,10 +793,16 @@ function abrirMaisKX() {
   });
 }
 
+// princ-v21 (C1, C2): os fins ficam numa lista; cada um traz a peça achada pelo nome do G-code (ou nenhuma). Sem peça,
+// a janela não escolhe nenhuma sozinha: antes ela marcava a primeira "imprimindo" e registrou a F23 como F22 em 02/12.
+const chaveFim = (ev) => (ev && (ev.chave || ev.quando)) || '';
+const fimVisto = (ev) => api('/api/impressora/visto', { chave: chaveFim(ev) }).then(atualizarImpressora).catch(() => {});
+function eventosKX() { return (IMP.estado && (IMP.estado.eventos || (IMP.estado.evento ? [IMP.estado.evento] : []))) || []; }
+const nomePecas = (ev) => (ev.pecas && ev.pecas.length ? ev.pecas : (ev.peca ? [ev.peca] : [])).map((id) => { const r = acharFila(id); return r ? `${r.ID} · ${r['Peça']}` : id; }).join(' + ');
+
 function avisarFimKX(ev) {
   const r = ev.peca ? acharFila(ev.peca) : null;
   if (ev.resultado === 'não começou') {
-    const visto = () => api('/api/impressora/visto', {}).then(atualizarImpressora).catch(() => {});
     const caminho = ev.arquivo || (r ? fatiadoDe(r) : '');
     return abrirModal({
       titulo: 'A Kobra X não começou',
@@ -802,37 +811,54 @@ function avisarFimKX(ev) {
         ${r ? `A peça ${esc(r.ID)} voltou para "fatiado" e nada saiu do estoque.` : 'Nada foi registrado.'}</p>
         ${ev.cancelada ? '' : `<p>Olhe a tela da impressora: ela pode estar pedindo uma confirmação, sem filamento no slot, com a mesa ocupada ou fora do modo LAN. Se ela estiver imprimindo e o cartão não mostrou, anote isso e use "Comecei a imprimir" no menu da peça.</p>`}`,
       acoes: [
-        ...(caminho && !E.dados.remoto ? [{ rotulo: 'Plano B: abrir no Anycubic', fn: () => { visto(); setTimeout(() => abrirNoFatiador(caminho, 'anycubic'), 150); } }] : []),
-        ...(caminho && !E.dados.remoto ? [{ rotulo: 'Tentar de novo', fn: async () => { await visto(); setTimeout(() => abrirImprimirKX(r, caminho), 150); } }] : []),
-        { rotulo: 'Entendi', primario: true, fn: visto },
+        ...(caminho && !E.dados.remoto ? [{ rotulo: 'Plano B: abrir no Anycubic', fn: () => { fimVisto(ev); setTimeout(() => abrirNoFatiador(caminho, 'anycubic'), 150); } }] : []),
+        ...(caminho && !E.dados.remoto ? [{ rotulo: 'Tentar de novo', fn: async () => { await fimVisto(ev); setTimeout(() => abrirImprimirKX(r, caminho), 150); } }] : []),
+        { rotulo: 'Entendi', primario: true, fn: () => fimVisto(ev) },
       ],
     });
   }
+  const outros = eventosKX().length - 1;
+  const conhecida = !!(r && !ev.provavel);
+  const abertas = fila().filter((x) => !FILA_FIM.has(x.Status));
+  const sugeridas = [...(ev.provavel && ev.peca ? [ev.peca] : []), ...(ev.sugeridas || [])];
+  const opcoes = [...sugeridas.map(acharFila).filter(Boolean), ...abertas.filter((x) => !sugeridas.includes(x.ID))];
   abrirModal({
     titulo: `Impressão ${ev.resultado}`,
-    sub: `${r ? `${r.ID} · ${r['Peça']}` : (ev.gcode || 'arquivo')} · ${minutosTexto(ev.minutos)} · ${ev.quando}`,
-    corpo: `<p>${r ? 'Registre agora para atualizar a fila e descontar o filamento do estoque (você confere os gramas antes).'
-      : 'Essa impressão não foi mandada por uma peça da fila. Escolha a peça para registrar, ou deixe para depois.'}</p>
-      ${r ? '' : `<label>Peça<select class="seletor" id="kx-fim-peca">${fila().filter((x) => !FILA_FIM.has(x.Status)).map((x) => `<option value="${esc(x.ID)}" ${x.Status === 'imprimindo' ? 'selected' : ''}>${esc(x.ID)} · ${esc(x['Peça'])}</option>`).join('')}</select></label>`}`,
+    sub: `${conhecida ? nomePecas(ev) : (ev.gcode || 'arquivo')} · ${minutosTexto(ev.minutos)} · ${ev.quando}${outros > 0 ? ` · mais ${outros} fim${outros > 1 ? 'ns' : ''} na lista` : ''}`,
+    corpo: `${ev.duvida ? `<div class="faixa-aviso">Confira antes de registrar: ${esc(ev.duvida)}.</div>` : ''}
+      <p>${conhecida ? 'Registre agora para atualizar a fila e descontar o filamento do estoque (você confere os gramas antes).'
+      : ev.provavel ? `O arquivo <b>${esc(ev.gcode)}</b> aparece nas observações da ${esc(ev.peca)}, mas não na coluna Fatiado dela. Confirme a peça.`
+      : ev.sugeridas && ev.sugeridas.length ? `O arquivo <b>${esc(ev.gcode)}</b> é da ${esc(ev.sugeridas.join(', '))}, que já foi registrada. Se imprimiu de novo, escolha a peça.`
+      : `Não achei a peça do arquivo <b>${esc(ev.gcode || '?')}</b> na coluna Fatiado da fila. Escolha a peça para registrar, ou deixe para depois.`}</p>
+      ${conhecida ? '' : `<div class="formulario"><label>Peça<select class="seletor" id="kx-fim-peca"><option value="">— escolha a peça —</option>${opcoes.map((x) => `<option value="${esc(x.ID)}">${esc(x.ID)} · ${esc(x['Peça'])}${sugeridas.includes(x.ID) ? (ev.provavel && x.ID === ev.peca ? ' (provável)' : ' (o fatiado é dela)') : ''}</option>`).join('')}</select></label></div>`}`,
     acoes: [
-      { rotulo: 'Agora não', fn: () => { aviso('O botão "Registrar a impressão que terminou" fica no cartão da Kobra X, no Painel.'); } },
-      { rotulo: 'Esquecer', fn: async () => { await api('/api/impressora/visto', {}); await atualizarImpressora(); } },
+      { rotulo: 'Agora não', fn: () => { aviso('O botão "Registrar a impressão que terminou" fica no cartão da Kobra X, no Painel, e na Próxima impressão.'); } },
+      { rotulo: 'Esquecer', fn: async () => { await fimVisto(ev); } },
       { rotulo: 'Registrar', primario: true, fn: () => {
-        const id = r ? r.ID : ($('#kx-fim-peca') || {}).value;
-        setTimeout(() => registrarFimKX(id), 150);
+        const id = conhecida ? r.ID : ($('#kx-fim-peca') || {}).value;
+        if (!id) { aviso('Escolha a peça.', true); throw new Error('sem peça'); }
+        setTimeout(() => registrarFimKX(id, ev), 150);
       } },
     ],
   });
 }
 
-function registrarFimKX(id) {
-  const ev = IMP.estado && IMP.estado.evento;
+// C4, C5, M3, M6: o registro já vem com os gramas de cada rolo pelo próprio fatiado, o tempo da ponte, a data do fim,
+// as outras peças da mesma mesa e as temperaturas da 1ª camada
+function registrarFimKX(id, ev) {
+  ev = ev || eventosKX()[0];
   if (!ev) return;
-  const r = acharFila(id || ev.peca);
+  const r = acharFila(id || (ev.provavel ? '' : ev.peca));
   if (!r || ev.resultado === 'não começou') { avisarFimKX(ev); return; }
   const status = ev.resultado === 'concluída' ? 'concluído' : 'falhou';
-  abrirRegistrar(r, status, { tempo: minutosTexto(ev.minutos), nota: ev.resultado === 'cancelada' ? 'Cancelada na Kobra X.' : '',
-    fatiado: /\.gcode(?:\.3mf)?$/i.test(ev.arquivo || '') ? ev.arquivo : '',
-    aoRegistrar: () => api('/api/impressora/visto', {}).then(atualizarImpressora).catch(() => {}) });
+  const c1 = (ev.temps || {}).c1 || {};
+  const temps = c1.mesa_alvo || c1.bico_alvo ? `Na 1ª camada: mesa ${Math.round(c1.mesa_alvo || 0)} °C${c1.mesa ? ` (lida ${fmtNum(c1.mesa, 1)} °C)` : ''}, bico ${Math.round(c1.bico_alvo || 0)} °C.` : '';
+  const nota = [ev.resultado === 'cancelada' ? `Cancelada na Kobra X com ${Math.round((ev.progresso || 0) * 100)}%.` : '', temps,
+    ev.fonte_tempo && ev.fonte_tempo !== 'ponte' ? `Tempo pelo ${ev.fonte_tempo}.` : ''].filter(Boolean).join(' ');
+  const juntas = r.ID === ev.peca ? (ev.pecas || []).filter((p) => p !== r.ID) : [];
+  abrirRegistrar(r, status, { tempo: minutosTexto(ev.minutos), nota, data: ev.data || '', juntas,
+    consumo: (ev.consumo || []).map((c) => ({ rolo: c.rolo, g: c.gramas, slot: c.slot })), fator: ev.fator,
+    fatiado: /\.gcode(?:\.3mf)?$/i.test(ev.arquivo || '') ? ev.arquivo : '', duvida: ev.duvida || '',
+    aoRegistrar: () => fimVisto(ev) });
 }
 
