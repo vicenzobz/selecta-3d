@@ -101,6 +101,7 @@ function htmlProxima() {
       const trocas = p.trocas || [];
       corpo = (p.sem_cor ? '<div class="faixa-aviso">Este fatiado é de antes da correção das cores: confira na tela da impressora se cada slot tem a cor certa (filamento 1 no slot 1).</div>' : '')
         + (p.faltam || []).map((f) => `<div class="faixa-aviso">Não achei no estoque um rolo para o filamento ${esc(f)}.</div>`).join('')
+        + (p.vazios || []).map((v) => `<div class="faixa-aviso">Carregue ${esc(v.texto)} (a impressora diz que o slot está vazio). O passo fica feito sozinho quando ela reconhecer o filamento.</div>`).join('')
         + trocas.map((t) => `<div class="prox-troca"><span class="slot-n">Slot ${t.slot}</span>
             <span>sai ${roloTexto(t.sai)}</span><b class="seta-slot">→</b><span>entra ${roloTexto(t.entra)}</span>
             <button class="botao primario" data-prox-acao="troquei" data-slot="${t.slot}" data-rolo="${esc(t.entra)}">Já troquei</button></div>`).join('')

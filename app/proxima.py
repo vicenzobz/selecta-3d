@@ -42,6 +42,14 @@ def texto_temperaturas(temps):
     return ("Na 1ª camada: " + ", ".join(partes) + ".") if partes else ""
 
 
+def _o_que_carregar(l, sem_cor=False):
+    """Texto do tipo "o verde escuro (R09) no slot 1" para uma linha do mapa. Fatiado sem a cor do rolo: a cor da
+    linha é um palpite pela cor do perfil, então diz só o número do filamento."""
+    oque = (f"o {l['cor']} ({l['rolo']})" if l.get("cor") and l.get("rolo") and not sem_cor
+            else f"o filamento {l['filamento']} da peça")
+    return f"{oque} no slot {l['slot']}"
+
+
 class Proxima:
     def __init__(self, repo, kx):
         self.repo = repo
@@ -123,7 +131,11 @@ class Proxima:
                   and arquivo in fatiados_da_linha(r)]
         prev = info["previsao_s"]
         estimativa = round(prev / 60 + TROCA_MIN * info["trocas"]) if prev else None
-        vazios = [l for l in m["linhas"] if carregados is not None and l["slot"] not in carregados]
+        # slot que a impressão usa, sem troca pedida, que a impressora diz estar vazio: o passo 5 pede para carregar
+        # (F27 em 2026-12-03: slot 1 vazio e o passo dizia "não precisa trocar nada")
+        com_troca = {t["slot"] for t in m["trocas"]}
+        vazios = [l for l in m["linhas"] if l["slot"] not in com_troca and l["filamento"] not in m["faltam"]
+                  and carregados is not None and l["slot"] not in carregados]
         motivo = ""
         if not st.get("online"):
             motivo = "A ponte da Kobra X está desligada: ligue no cartão da Kobra X, no Painel."
@@ -136,11 +148,14 @@ class Proxima:
         elif m["trocas"]:
             motivo = "Faça a troca de filamento do passo 5 e marque \"Já troquei\"."
         elif vazios:
-            motivo = "A impressora diz que o slot " + ", ".join(str(l["slot"]) for l in vazios) + " está vazio."
+            motivo = ("Carregue " + " e ".join(_o_que_carregar(l, m["sem_cor"]) for l in vazios)
+                      + " e espere a impressora reconhecer.")
         base.update({
             "peca": escolhida["id"], "nome": escolhida["peca"], "cores": escolhida["cores"], "status": escolhida["status"],
             "arquivo": arquivo, "variantes": variantes, "juntas": juntas, "filamentos": fios,
             "mapa": m["mapa"], "linhas": m["linhas"], "trocas": m["trocas"], "faltam": m["faltam"], "sem_cor": m["sem_cor"],
+            "vazios": [{"slot": l["slot"], "rolo": l["rolo"], "cor": l["cor"], "filamento": l["filamento"],
+                        "texto": _o_que_carregar(l, m["sem_cor"])} for l in vazios],
             "gramas": round(sum(f["gramas"] for f in fios), 1), "previsao_min": round(prev / 60) if prev else None,
             "trocas_cor": info["trocas"], "estimativa_min": estimativa,
             "estimativa_texto": formatar_minutos(estimativa) if estimativa else "",
@@ -162,11 +177,17 @@ class Proxima:
             {"id": "limpar", "titulo": "Limpe a mesa", "texto": PASSO_LIMPAR, "marcar": True},
         ]
         if escolhida:
-            trocas = p.get("trocas") or []
-            passos.append({"id": "filamentos", "auto": True, "feito": not trocas and not p.get("faltam"),
-                           "titulo": ("Troque o filamento" + (" dos slots " if len(trocas) > 1 else " do slot ")
-                                      + " e ".join(str(t["slot"]) for t in trocas)) if trocas
-                           else "Confira os filamentos (não precisa trocar nada)"})
+            trocas, faltam, vazios = p.get("trocas") or [], p.get("faltam") or [], p.get("vazios") or []
+            slots = sorted({t["slot"] for t in trocas} | {v["slot"] for v in vazios})
+            if slots:
+                carregar = all(not t.get("sai") for t in trocas)
+                titulo = (("Carregue" if carregar else "Troque") + " o filamento" + (" dos slots " if len(slots) > 1 else " do slot ")
+                          + " e ".join(map(str, slots)))
+            elif faltam:
+                titulo = "Falta rolo no estoque para o filamento " + " e ".join(map(str, faltam))
+            else:
+                titulo = "Confira os filamentos (não precisa trocar nada)"
+            passos.append({"id": "filamentos", "auto": True, "feito": not (trocas or faltam or vazios), "titulo": titulo})
             passos.append({"id": "imprimir", "titulo": "Mandar imprimir", "auto": True, "feito": False})
         return passos
 

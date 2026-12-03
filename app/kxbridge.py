@@ -141,9 +141,16 @@ def filamentos_do_arquivo(caminho):
         except ValueError:
             g = 0
         cor = (reais.get(n) or at.get("color") or "").strip()[:7]
-        saida.append({"id": n, "tipo": at.get("type") or "", "cor": cor if cor.startswith("#") else "", "gramas": g,
-                      "nome": nomes.get(n, ""), "cor_real": n in reais})
+        cor = cor if cor.startswith("#") else ""
+        # princ-v23: fatiado feito fora do Selecta (script da sessão) com as cores postas no projeto também tem a cor do
+        # rolo; só a cor padrão do perfil (laranja #F2754E ou branco) não diz nada (F27, 2026-12-03)
+        saida.append({"id": n, "tipo": at.get("type") or "", "cor": cor, "gramas": g, "nome": nomes.get(n, ""),
+                      "cor_real": n in reais or (bool(cor) and cor.upper() not in CORES_DO_PERFIL)})
     return sorted(saida, key=lambda f: f["id"])
+
+
+# cores que a linha de comando do fatiador grava quando o projeto não diz a cor (filamento 1 laranja, os outros branco)
+CORES_DO_PERFIL = {"#F2754E", "#FFFFFF"}
 
 
 def _nomes_dos_filamentos(caminho):

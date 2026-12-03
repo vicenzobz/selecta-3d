@@ -151,6 +151,8 @@ def texto_plano(p, curto=False):
     for t in p.get("trocas") or []:
         linhas.append(f"  TROCAR slot {t['slot']}: sai {t.get('sai') or 'nada'}, entra {t['entra']}"
                       f" (depois: selecta.py trocar {t['slot']} {t['entra']})")
+    for v in p.get("vazios") or []:
+        linhas.append(f"  CARREGAR {v.get('texto') or 'slot ' + str(v.get('slot'))} (a impressora diz que o slot está vazio)")
     usados = {str(l.get("filamento")) for l in p.get("linhas") or []}
     if p.get("mapa"):
         linhas.append("  Ordem trocada no envio: " + ", ".join(
