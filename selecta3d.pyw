@@ -235,7 +235,10 @@ def main():
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
     arq_instancia = os.path.join(pasta_dados_app, ARQ_INSTANCIA)
     with open(arq_instancia, "w", encoding="utf-8") as f:
-        json.dump({"porta": porta, "pid": os.getpid()}, f)
+        # o código de acesso vai junto (princ-v22): o selecta.py das sessões do app Claude pode estar vendo um
+        # config.json velho numa pasta particular do app (ver selecta.py, copias_particulares); este arquivo é
+        # refeito a cada abertura e some ao fechar, então não fica velho
+        json.dump({"porta": porta, "pid": os.getpid(), "token": config["token"]}, f)
 
     def encerrar():
         try:

@@ -1,7 +1,7 @@
 """Comando local do Selecta 3D para as sessões do Claude Code (princ-v21, M1 da revisão de 2026-12-02).
 
-Conversa com a janela do Selecta 3D aberta neste PC (porta em %LOCALAPPDATA%\\Organizador3D\\instancia.json,
-código de acesso no config.json da mesma pasta). Assim o envio e o registro passam pelo mesmo caminho da tela:
+Conversa com a janela do Selecta 3D aberta neste PC (porta e código de acesso em
+%LOCALAPPDATA%\\Organizador3D\\instancia.json; Selecta aberto antes da princ-v22: código no config.json). Assim o envio e o registro passam pelo mesmo caminho da tela:
 peça reconhecida pelo G-code, slots trocados sem fatiar de novo, gramas do próprio fatiado e a lista de fins.
 
     python PROGRAMAS/SELECTA-3D/selecta.py estado
@@ -16,6 +16,7 @@ peça reconhecida pelo G-code, slots trocados sem fatiar de novo, gramas do pró
 Com --json, mostra a resposta inteira do Selecta.
 """
 import argparse
+import glob
 import json
 import os
 import sys
@@ -29,18 +30,45 @@ class Erro(Exception):
     pass
 
 
+def copias_particulares(local=None):
+    """Pastas Organizador3D particulares de apps da Microsoft Store (o app Claude, o Codex).
+
+    Um programa aberto por um desses apps (como uma sessão do Claude rodando no PC) vê o %LOCALAPPDATA% com a
+    pasta particular do app por cima: um arquivo que exista em ...\\Packages\\<app>\\LocalCache\\Local\\Organizador3D
+    aparece no lugar do verdadeiro. Foi assim que, em 2026-12-03, uma sessão leu um config.json de 20/11 (criado
+    quando uma sessão abriu o Selecta) e o envio deu "token inválido". O Selecta aberto pelo atalho não vê essa pasta."""
+    local = local or os.environ.get("LOCALAPPDATA") or ""
+    if not local:
+        return []
+    return sorted(glob.glob(os.path.join(local, "Packages", "*", "LocalCache", "Local", "Organizador3D")))
+
+
 def conexao(pasta=PASTA_APP):
     try:
         with open(os.path.join(pasta, "instancia.json"), encoding="utf-8") as f:
-            porta = int(json.load(f)["porta"])
-    except (OSError, ValueError, KeyError):
+            inst = json.load(f)
+        porta = int(inst["porta"])
+    except (OSError, ValueError, KeyError, TypeError):
         raise Erro("o Selecta 3D não está aberto neste PC (abra pelo atalho Selecta 3D e tente de novo)") from None
+    token = inst.get("token")  # desde a princ-v22 o Selecta aberto grava o código aqui, a cada abertura
+    if isinstance(token, str) and len(token) >= 20:
+        return f"http://127.0.0.1:{porta}", token
     try:
         with open(os.path.join(pasta, "config.json"), encoding="utf-8") as f:
             token = json.load(f)["token"]
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         raise Erro(f"não consegui ler o código de acesso em {pasta}\\config.json") from None
     return f"http://127.0.0.1:{porta}", token
+
+
+def _dica_token(msg):
+    velhas = copias_particulares()
+    if not velhas:
+        return msg
+    return (msg + "\nEsta sessão provavelmente está lendo uma configuração velha do Selecta guardada pelo app que a "
+            "abriu: " + "; ".join(velhas) + ". Peça ao usuário para renomear essa pasta (por exemplo, para "
+            "Organizador3D_antigo) e tente de novo. A configuração do Selecta aberto não muda; não abra nem feche o "
+            "Selecta pela sessão.")
 
 
 def chamar(rota, corpo=None, base=None, token=None, prazo=200):
@@ -57,8 +85,8 @@ def chamar(rota, corpo=None, base=None, token=None, prazo=200):
             msg = json.loads(e.read().decode("utf-8")).get("erro") or ""
         except (ValueError, UnicodeDecodeError):
             msg = ""
-        if e.code == 403 and not msg:
-            msg = "código de acesso recusado (o Selecta foi aberto de novo? tente outra vez)"
+        if e.code == 403 and (not msg or "token" in msg):
+            msg = _dica_token(msg or "código de acesso recusado (o Selecta foi aberto de novo? tente outra vez)")
         raise Erro(msg or f"o Selecta respondeu com erro {e.code}") from None
     except (urllib.error.URLError, OSError):
         raise Erro("o Selecta 3D não respondeu (está aberto? a porta do instancia.json é de uma cópia que já fechou?)") from None
