@@ -9,6 +9,7 @@ oficial, enquanto o Reggae Slicer não estiver instalado) chamado por linha de c
 - Não conversa com a impressora.
 """
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -44,6 +45,12 @@ CORTE_PADRAO = "18"
 # status em que a peça pode passar para "fatiado" sozinha
 STATUS_ANTES_DE_FATIAR = {"aguardando modelo", "pronto para fatiar", "fatiado"}
 MAX_CORES = 4  # a Kobra X tem 4 slots
+# princ-v12 (2026-11-26, D5): fatiar STL ou 3MF sem configuração pela linha de comando cai em "Cool Plate" (mesa a 35 °C).
+# A chapa da Kobra X é PEI: "High Temp Plate" dá os 60 °C do PLA. Fatiado com a mesa mais fria que isto é recusado.
+PLACA_PADRAO = "High Temp Plate"
+MESA_MINIMA = {"PLA": 50, "PETG": 60, "ABS": 80, "ASA": 80, "TPU": 30}
+RE_MESA = re.compile(r"^M1[49]0 S(\d+)", re.M)
+TORRE_NAO_CABE = "Prime tower is too close to others"  # princ-v17: aviso do fatiador quando a torre não cabe
 # filamento do estoque: "estoque/<nome do perfil>", um dos filamentos que a ponte grava em dados-orca
 PREFIXO_ESTOQUE = "estoque/"
 # chaves do perfil do estoque que não passam para o perfil completo montado para o fatiamento
@@ -53,6 +60,80 @@ CHAVES_META = {"from", "inherits", "is_custom_defined", "version", "name", "fila
 
 def _norm(t):
     return str(t or "").lower().strip()
+
+
+# princ-v20 (2026-11-29, usuário): a linha de comando do fatiador grava no .gcode.3mf a cor padrão de cada perfil
+# (laranja #F2754E no 1, branco nos outros), não a do rolo; a tela de imprimir mostrava "laranja abóbora" e "branco"
+# numa peça verde e não dava para saber a ordem de carregar o ACE. Depois de fatiar, o Selecta grava a cor real.
+ARQ_FILAMENTOS_SELECTA = "Metadata/selecta_filamentos.json"
+RE_HEX = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def embutir_cores(arquivo, filamentos):
+    """Grava no .gcode.3mf a cor (e o nome) real de cada filamento: filamentos[i] = {"hex", "nome"} do filamento i+1
+    (None ou sem hex: fica como está). Muda project_settings, slice_info, plate_N.json, o cabeçalho do G-code
+    (comentários, o resto do G-code não muda) e o .md5 dele. Devolve quantos filamentos mudaram."""
+    cores = {i: f for i, f in enumerate(filamentos or []) if f and RE_HEX.fullmatch(str(f.get("hex") or ""))}
+    if not cores:
+        return 0
+
+    def trocar_lista(lista):
+        lista = list(lista)
+        for i, f in cores.items():
+            if i < len(lista):
+                lista[i] = f["hex"].upper()
+        return lista
+
+    def trocar_linha(m):
+        return m.group(1) + ";".join(trocar_lista(m.group(2).split(";")))
+
+    tmp = arquivo + ".cores.tmp"
+    novos_gcode = {}
+    with zipfile.ZipFile(arquivo) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        nomes = zin.namelist()
+        for item in zin.infolist():
+            nome = item.filename
+            if nome == ARQ_FILAMENTOS_SELECTA or nome.lower().endswith(".gcode.md5"):
+                continue
+            dados = zin.read(nome)
+            if nome == "Metadata/project_settings.config":
+                cfg = json.loads(dados.decode("utf-8"))
+                for chave in ("filament_colour", "extruder_colour"):
+                    if isinstance(cfg.get(chave), list) and len(cfg[chave]) > 1:
+                        cfg[chave] = trocar_lista(cfg[chave])
+                if isinstance(cfg.get("filament_colour"), list) and len(cfg["filament_colour"]) == 1:
+                    cfg["filament_colour"] = trocar_lista(cfg["filament_colour"])
+                dados = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
+            elif nome == "Metadata/slice_info.config":
+                def cor_filamento(m):
+                    n = int(m.group(2)) - 1
+                    return m.group(1) + (cores[n]["hex"].upper() if n in cores else m.group(3)) + m.group(4)
+                dados = re.sub(r'(<filament\b[^>]*\bid="(\d+)"[^>]*\bcolor=")([^"]*)(")', cor_filamento,
+                               dados.decode("utf-8")).encode("utf-8")
+            elif re.fullmatch(r"Metadata/plate_\d+\.json", nome):
+                try:
+                    d = json.loads(dados.decode("utf-8"))
+                    if isinstance(d.get("filament_colors"), list):
+                        ids = d.get("filament_ids") or list(range(len(d["filament_colors"])))
+                        d["filament_colors"] = [cores[i]["hex"].upper() if i in cores else c
+                                                for i, c in zip(ids, d["filament_colors"])]
+                        dados = json.dumps(d, separators=(",", ":")).encode("utf-8")
+                except (ValueError, TypeError):
+                    pass
+            elif nome.lower().endswith(".gcode"):
+                texto = dados.decode("utf-8", "surrogateescape")
+                texto = re.sub(r"^(; (?:filament_colour|extruder_colour) = )(.*)$", trocar_linha, texto, flags=re.M)
+                dados = texto.encode("utf-8", "surrogateescape")
+                novos_gcode[nome] = dados
+            zout.writestr(item, dados)
+        for nome, dados in novos_gcode.items():
+            if nome + ".md5" in nomes:
+                zout.writestr(nome + ".md5", hashlib.md5(dados).hexdigest().upper())
+        lista = [{"id": i + 1, "hex": cores[i]["hex"].upper(), "nome": str(cores[i].get("nome") or "")}
+                 for i in sorted(cores)]
+        zout.writestr(ARQ_FILAMENTOS_SELECTA, json.dumps({"filamentos": lista}, ensure_ascii=False, indent=1))
+    os.replace(tmp, arquivo)
+    return len(cores)
 
 
 PROGRAMAS_ABRIR = ("anycubic", "reggae")  # botões "Abrir no …" do Painel e da Fila
@@ -338,6 +419,44 @@ class Fatiador:
                     conteudo = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
                 zout.writestr(item, conteudo)
 
+    @staticmethod
+    def _processo_com_placa(processo, pasta_tmp):
+        """Cópia do perfil de processo com a placa PEI, se ele não disser outra (sem isso a mesa sai a 35 °C)."""
+        try:
+            with open(processo, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError):
+            return processo
+        if cfg.get("curr_bed_type") and cfg["curr_bed_type"] != "Cool Plate":
+            return processo
+        cfg["curr_bed_type"] = PLACA_PADRAO
+        destino = os.path.join(pasta_tmp, "processo_" + os.path.basename(processo))
+        with open(destino, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=4, ensure_ascii=False)
+        return destino
+
+    @staticmethod
+    def conferir_mesa(arquivo):
+        """Mensagem de erro se o G-code aquece a mesa menos do que o filamento pede; None se está certo."""
+        from .kxbridge import gcode_do_arquivo  # aqui dentro: o kxbridge não depende do fatiador
+        try:
+            texto = gcode_do_arquivo(arquivo)[1].decode("utf-8", "replace")
+        except (OSError, ErroDados):
+            return None
+        m = RE_MESA.search(texto)
+        if not m:
+            return None
+        mesa = int(m.group(1))
+        tipos = re.search(r"^; filament_type = (.*)$", texto, re.M)
+        tipos = [t.strip().upper() for t in tipos.group(1).split(";")] if tipos else ["PLA"]
+        minimo = max((MESA_MINIMA.get(t, 0) for t in tipos), default=0)
+        if mesa < minimo:
+            placa = re.search(r"^; curr_bed_type = (.*)$", texto, re.M)
+            return (f"O fatiado saiu com a mesa a {mesa} °C (placa \"{placa.group(1).strip() if placa else '?'}\"); "
+                    f"{'/'.join(sorted(set(tipos)))} pede pelo menos {minimo} °C. Não foi para a fila: fatie de novo "
+                    "com a placa PEI (High Temp Plate) ou confira o projeto no Reggae Slicer.")
+        return None
+
     def _quantos_filamentos(self, modelo):
         cfg = self._configuracao_do_projeto(modelo) if modelo.lower().endswith(".3mf") else None
         if cfg and isinstance(cfg.get("filament_colour"), list):
@@ -370,7 +489,8 @@ class Fatiador:
                 # menos escolhas que cores (a tela ainda não tinha lido as cores): repete a última
                 arquivos += arquivos[-1:] * (self._quantos_filamentos(modelo) - len(arquivos))
                 filamento = arquivos[0]
-                cmd += ["--load-settings", f"{os.path.join(self.perfis, 'maquina', 'kobra_x_04.json')};{processo}",
+                proc_placa = self._processo_com_placa(processo, tmp)
+                cmd += ["--load-settings", f"{os.path.join(self.perfis, 'maquina', 'kobra_x_04.json')};{proc_placa}",
                         "--load-filaments", ";".join(arquivos), "--orient", "0"]
                 # STL ou 3MF de outra impressora: arruma na mesa da Kobra X; 3MF da Kobra X: mantém a posição
                 if not (modelo.lower().endswith(".3mf") and self.info_arquivo(os.path.relpath(modelo, self.repo.raiz))["kobra_x"]):
@@ -381,20 +501,44 @@ class Fatiador:
             inicio = time.time()
             job.update(progresso=2, etapa="Abrindo o modelo")
             p = self._executar(cmd, job, log_orca)
-            with open(os.path.join(pasta_saida, "log-orca.txt"), "w", encoding="utf-8") as f:
-                f.write(" ".join(cmd) + "\n\n" + (p.stdout or "") + "\n" + (p.stderr or ""))
             arquivo = os.path.join(pasta_saida, nome_saida)
+            sem_torre = False
+            # princ-v17 (2026-11-27, usuário): peça grande ou mesa cheia não deixa lugar para a torre de purga e o
+            # fatiador desiste ("Prime tower is too close to others"). A Kobra X purga na rampa de trás, então a
+            # torre é dispensável: fatia de novo sem ela e avisa.
+            if (p.returncode != 0 or not os.path.isfile(arquivo)) and TORRE_NAO_CABE in self._ler_log(log_orca):
+                novo = self._sem_torre(cmd, modo, tmp)
+                if novo:
+                    job.update(progresso=2, etapa="A torre de purga não cabe: fatiando de novo sem ela")
+                    cmd, sem_torre = novo, True
+                    p = self._executar(cmd, job, log_orca)
+            with open(os.path.join(pasta_saida, "log-orca.txt"), "w", encoding="utf-8") as f:
+                f.write(" ".join(cmd) + "\n\n" + (p.stdout or "") + "\n" + (p.stderr or "")
+                        + "\n\n--- avisos do fatiador ---\n" + "\n".join(self._avisos_do_log(log_orca)))
             if p.returncode != 0 or not os.path.isfile(arquivo):
-                msg = self._erro_do_orca(p, pasta_saida)
+                msg = self._erro_do_orca(p, pasta_saida, self._avisos_do_log(log_orca))
                 job.update(status="erro", mensagem=msg, pasta=self._rel(pasta_saida))
                 log.warning("fatiamento %s falhou: %s", jid, msg)
                 return
+            problema = self.conferir_mesa(arquivo)
+            if problema:
+                job.update(status="erro", mensagem=problema, pasta=self._rel(pasta_saida))
+                log.warning("fatiamento %s recusado: %s", jid, problema)
+                return
+            reais = self._cores_reais(modelo, escolhas) if modo == "perfil" else []
+            if reais:
+                try:
+                    embutir_cores(arquivo, reais)
+                except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                    log.exception("não consegui gravar as cores no fatiado %s", arquivo)
             res = self._resultado(pasta_saida, modelo if modo == "perfil" else entrada, modo, filamento, escolhas)
             job.update(arquivo=self._rel(arquivo), pasta=self._rel(pasta_saida), duracao=round(time.time() - inicio, 1), **res)
             if job.get("salvar"):
                 self._salvar_na_fila(job, processo, filamento)
             # "concluido" só depois de salvar: quem acompanha o trabalho já vê o resultado de salvar junto
-            job.update(status="concluido", mensagem="Fatiado.", progresso=100, etapa="")
+            job.update(status="concluido", progresso=100, etapa="",
+                       mensagem="Fatiado sem a torre de purga, que não cabia ao lado das peças (a Kobra X purga na rampa)."
+                       if sem_torre else "Fatiado.")
         except subprocess.TimeoutExpired:
             job.update(status="erro", mensagem="O fatiamento passou de 20 minutos e foi interrompido.")
         except OSError as e:
@@ -590,7 +734,65 @@ class Fatiador:
         return os.path.relpath(p, self.repo.raiz).replace("\\", "/")
 
     @staticmethod
-    def _erro_do_orca(p, pasta):
+    def _ler_log(caminho):
+        try:
+            with open(caminho, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    @classmethod
+    def _avisos_do_log(cls, caminho):
+        """Avisos e erros que o fatiador escreveu no log (--debug), sem repetir."""
+        vistos = []
+        for linha in cls._ler_log(caminho).splitlines():
+            m = re.search(r"(got warnings: .*|\berror\b.*|\bfailed\b.*)", linha, re.I)
+            if m:
+                t = m.group(1).replace("got warnings: ", "").strip()
+                if t and t not in vistos:
+                    vistos.append(t)
+        return vistos[-8:]
+
+    @staticmethod
+    def _sem_torre(cmd, modo, tmp):
+        """O mesmo comando com a torre de purga desligada; None se ela já estava desligada ou não deu para mudar."""
+        cmd = list(cmd)
+        if modo == "perfil":
+            i = cmd.index("--load-settings") + 1
+            maquina, proc = cmd[i].split(";", 1)
+            try:
+                with open(proc, encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError):
+                return None
+            if str(cfg.get("enable_prime_tower", "1")) == "0":
+                return None
+            cfg["enable_prime_tower"] = "0"
+            novo = os.path.join(tmp, "processo_sem_torre.json")
+            with open(novo, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
+            cmd[i] = f"{maquina};{novo}"
+            return cmd
+        entrada = cmd[-1]
+        destino = os.path.join(tmp, "sem_torre_" + os.path.basename(entrada))
+        try:
+            with zipfile.ZipFile(entrada) as zin, zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    conteudo = zin.read(item.filename)
+                    if item.filename == "Metadata/project_settings.config":
+                        cfg = json.loads(conteudo.decode("utf-8"))
+                        if str(cfg.get("enable_prime_tower", "1")) == "0":
+                            return None
+                        cfg["enable_prime_tower"] = "0"
+                        conteudo = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
+                    zout.writestr(item, conteudo)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            return None
+        cmd[-1] = destino
+        return cmd
+
+    @staticmethod
+    def _erro_do_orca(p, pasta, avisos=()):
         try:
             with open(os.path.join(pasta, "result.json"), encoding="utf-8") as f:
                 r = json.load(f)
@@ -598,9 +800,32 @@ class Fatiador:
                 return f"O OrcaSlicer recusou: {r['error_string']}"
         except (OSError, ValueError):
             pass
+        # princ-v17: o motivo de verdade fica no log (--debug), não na saída; traduz os conhecidos
+        conhecidos = [(TORRE_NAO_CABE, "a torre de purga não cabe ao lado das peças"),
+                      ("outside of the print", "alguma peça fica fora da mesa"),
+                      ("Empty layer", "há uma camada vazia (peça solta no ar ou malha com defeito)")]
+        motivos = [pt for en, pt in conhecidos if any(en.lower() in a.lower() for a in avisos)]
+        if motivos:
+            return "O fatiador não gerou o arquivo: " + "; ".join(motivos) + ". Detalhes no log-orca.txt da pasta de saída."
         texto = ((p.stdout or "") + "\n" + (p.stderr or "")).strip().splitlines()
-        uteis = [l for l in texto if re.search(r"error|erro|not in range|invalid|failed", l, re.I)]
+        uteis = list(avisos) or [l for l in texto if re.search(r"error|erro|not in range|invalid|failed", l, re.I)]
         return ("O OrcaSlicer não gerou o arquivo (código %s). " % p.returncode) + " ".join((uteis or texto)[-3:])[:600]
+
+    def _cores_reais(self, modelo, escolhas):
+        """Cor e nome reais de cada filamento do fatiamento por perfis: o rolo do estoque escolhido para a cor ou,
+        com um perfil da Kobra X, a cor que o modelo pede nessa posição. [] quando não há o que dizer."""
+        do_estoque = {e["arquivo"]: e for e in self.listar_estoque()}
+        do_modelo = self.cores_do_modelo(str(modelo))
+        saida = []
+        for i in range(max(len(escolhas or ()), len(do_modelo))):
+            e = escolhas[i] if i < len(escolhas or ()) else ""
+            if e in do_estoque and do_estoque[e]["hex"]:
+                saida.append({"hex": do_estoque[e]["hex"], "nome": do_estoque[e]["nome"]})
+            elif i < len(do_modelo) and do_modelo[i].get("hex"):
+                saida.append({"hex": do_modelo[i]["hex"], "nome": do_modelo[i].get("nome") or ""})
+            else:
+                saida.append(None)
+        return saida if any(saida) else []
 
     def _resultado(self, pasta, modelo, modo, filamento, escolhas=()):
         segundos, camadas, por_fil = 0.0, 0, {}

@@ -239,7 +239,7 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
         rotas_locais.update({"/api/impressora/imprimir", "/api/impressora/ligar", "/api/impressora/desligar",
                              "/api/impressora/auto", "/api/impressora/diagnostico"})
         rotas_post.update({
-            "/api/impressora/imprimir": lambda d: kx.imprimir(d.get("caminho") or "", d.get("peca") or ""),
+            "/api/impressora/imprimir": lambda d: kx.imprimir(d.get("caminho") or "", d.get("peca") or "", d.get("mapa")),
             "/api/impressora/filamentos": lambda d: kx.filamentos(d.get("caminho") or ""),
             "/api/impressora/diagnostico": lambda d: kx.diagnostico(),
             "/api/impressora/ligar": lambda d: kx.ligar(),

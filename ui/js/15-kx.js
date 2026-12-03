@@ -42,9 +42,7 @@ async function atualizarImpressora() {
     const rc = c1.peca ? acharFila(c1.peca) : null;
     notificar('Confira a 1ª camada', `${rc ? `${rc.ID} · ${rc['Peça']}` : 'Kobra X'}: a 1ª camada terminou. Veja a foto e pause se não estiver grudando bem.`);
   }
-  const el = $('#cartao-impressora');
-  if (el && E.aba === 'painel') el.innerHTML = htmlImpressora();
-  if (E.aba === 'painel') desenharPrimeiroDia();
+  if (E.aba === 'painel') { pintarImpressora(); desenharPrimeiroDia(); }
   const ev = IMP.estado && IMP.estado.evento;
   const dev = IMP.estado && IMP.estado.deteccao && IMP.estado.deteccao.evento;
   if (dev && IMP.notifDet !== dev.quando) {
@@ -61,6 +59,38 @@ async function atualizarImpressora() {
 }
 setInterval(() => { if (!document.hidden) atualizarImpressora(); }, 5000);
 setTimeout(atualizarImpressora, 1500);
+
+// princ-v18: a página descia sozinha no celular a cada 5 s. O cartão era refeito inteiro com innerHTML: a foto da
+// câmera e a da 1ª camada nasciam de novo, ficavam um instante sem altura e o navegador mexia na rolagem.
+// Agora o cartão só é refeito quando o texto muda, as fotos já carregadas passam para o cartão novo e a foto
+// da câmera é baixada à parte e só troca o src depois de pronta (o elemento continua o mesmo).
+function pintarImpressora() {
+  const el = $('#cartao-impressora');
+  if (!el) return;
+  const h = htmlImpressora();
+  if (el._h !== h) {
+    const velhas = [...el.querySelectorAll('img')].filter((i) => i.complete && i.naturalWidth);
+    const foto = el.querySelector('.kx-foto img');
+    const semCamera = !!el.querySelector('.kx-foto.sem');
+    el._h = h; el.innerHTML = h;
+    for (const nova of el.querySelectorAll('img')) {
+      const igual = nova.closest('.kx-foto') ? foto : velhas.find((v) => v !== foto && v.getAttribute('src') === nova.getAttribute('src'));
+      if (igual && (igual.naturalWidth || igual === foto)) nova.replaceWith(igual);
+    }
+    if (semCamera && el.querySelector('.kx-foto')) el.querySelector('.kx-foto').classList.add('sem');
+  }
+  trocarFotoCamera(el);
+}
+function trocarFotoCamera(el) {
+  const img = el.querySelector('.kx-foto img');
+  if (!img || img._n === IMP.foto) return;
+  img._n = IMP.foto;
+  const n = IMP.foto;
+  const pre = new Image();
+  pre.onload = () => { IMP.fotoUrl = pre.src; if (img.isConnected && img._n === n) { img._ok = true; img.src = pre.src; img.parentNode.classList.remove('sem'); } };
+  pre.onerror = () => { if (img.isConnected && img._n === n && !img._ok) img.parentNode.classList.add('sem'); };
+  pre.src = `/api/impressora/foto?t=${encodeURIComponent(TOKEN)}&n=${n}`;
+}
 
 const minutosTexto = (m) => (m == null ? '' : m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} min`);
 const grau = (v) => (typeof v === 'number' ? `${Math.round(v)}°` : '—');
@@ -86,22 +116,24 @@ function htmlImpressora() {
   const pct = Math.round((p.progresso || 0) * 100);
   const rs = rolosDosSlots();
   const slots = (st.slots || []).map((s) => `<button type="button" class="kx-slot ${s.carregado ? '' : 'vazio'}" data-acao="kx-slot-rolo" data-slot="${s.slot + 1}" title="${esc(s.nome || s.material || 'vazio')} · clique para dizer qual rolo do estoque está aqui">
-      <i style="background:${esc(s.cor || 'transparent')};--c:${esc(s.cor || 'transparent')}"></i><span>${s.slot != null ? s.slot + 1 : '?'} · ${esc(s.carregado ? (s.material || '?') : 'vazio')}${s.carregado && s.cor ? ` <small>${esc(corParecida(s.cor))}</small>` : ''}${rs[String(s.slot + 1)] ? ` <b class="rolo-slot">${esc(rs[String(s.slot + 1)])}</b>` : ''}</span></button>`).join('');
+      <i style="background:${esc(s.cor || 'transparent')};--c:${esc(s.cor || 'transparent')}"></i><span>${s.slot != null ? s.slot + 1 : '?'} · ${esc(s.carregado ? (s.material || '?') : 'vazio')}${s.carregado && s.cor ? ` <small>${esc(corDoSlot(s))}</small>` : ''}${rs[String(s.slot + 1)] ? ` <b class="rolo-slot">${esc(rs[String(s.slot + 1)])}</b>` : ''}</span></button>`).join('');
   return `${titulo}
     <div class="kx-grade">
-      <div class="kx-foto"><img src="/api/impressora/foto?t=${encodeURIComponent(TOKEN)}&n=${IMP.foto}" alt="Câmera da impressora" onerror="this.parentNode.classList.add('sem')"><span>sem câmera</span></div>
+      <div class="kx-foto"><img src="${IMP.fotoUrl || 'data:image/gif;base64,R0lGODlhAQABAAAAACw='}" alt="Câmera da impressora"><span>sem câmera</span></div>
       <div class="kx-info">
         <div class="kx-linha"><span class="etiqueta ${esperando ? 'alerta' : p.estado === 'printing' ? 'lima' : p.estado === 'error' ? 'erro' : p.estado === 'paused' ? 'alerta' : ''}">${esperando ? 'Enviado' : esc(ROTULO_KX[p.estado] || p.estado)}</span>
           ${ativa || esperando ? `<b>${esc(r ? `${r.ID} · ${r['Peça']}` : (atual.gcode || p.arquivo || ''))}</b>` : '<span class="fraco">pronta para imprimir</span>'}</div>
         ${esperando ? `<div class="kx-linha fraco">Esperando a Kobra X começar${st.aguardando_min ? ` · há ${minutosTexto(st.aguardando_min)}` : ''}. Ela aquece e nivela antes; se a tela dela pedir alguma confirmação, responda lá. Depois de 15 min sem começar, a peça volta para "fatiado".</div>` : ''}
+        ${esperando && st.sem_aquecer ? '<div class="kx-linha aviso-slots">Já passaram 3 minutos e a Kobra X nem começou a aquecer: ela provavelmente recusou o arquivo. Confira a tela dela e se os slots que o fatiado usa estão carregados; se não começar, cancele aqui e mande de novo.</div>' : ''}
         ${ativa ? `<div class="kx-barra" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%;--p:${pct}%"></i></div>
           <div class="kx-linha fraco"><b class="kx-pct">${pct}%</b>${p.camadas ? `camada ${p.camada || 0} de ${p.camadas}` : ''}
             ${st.decorrido_min != null ? ` · ${minutosTexto(st.decorrido_min)} imprimindo` : ''}${st.restante_min != null ? ` · faltam ≈ ${minutosTexto(st.restante_min)}` : ''}</div>` : ''}
         <div class="kx-linha fraco">Bico ${grau(p.bico)}${p.bico_alvo ? ` / ${grau(p.bico_alvo)}` : ''} · Mesa ${grau(p.mesa)}${p.mesa_alvo ? ` / ${grau(p.mesa_alvo)}` : ''}${st.versao ? ` · ponte ${esc(st.versao)}` : ''}</div>
         ${slots ? `<div class="kx-slots">${slots}</div>` : ''}
         <div class="kx-linha">
-          ${p.estado === 'printing' ? '<button class="botao pequeno" data-acao="kx-pausar">Pausar</button>' : ''}
-          ${p.estado === 'paused' ? '<button class="botao pequeno primario" data-acao="kx-continuar">Continuar</button>' : ''}
+          ${p.estado === 'printing' && !st.pausa_pedida ? '<button class="botao pequeno" data-acao="kx-pausar">Pausar</button>' : ''}
+          ${p.estado === 'paused' || (ativa && st.pausa_pedida) ? '<button class="botao pequeno primario" data-acao="kx-continuar">Continuar</button>' : ''}
+          ${p.estado === 'printing' && st.pausa_pedida ? '<span class="fraco">Pausa pedida (a ponte ainda diz "imprimindo"). Se já continuou pela tela da impressora, clique em Continuar para o cartão voltar ao normal.</span>' : ''}
           ${ativa || esperando ? '<button class="botao pequeno perigo" data-acao="kx-cancelar">Cancelar</button>' : ''}
           ${st.evento ? `<button class="botao pequeno primario" data-acao="kx-registrar-fim">${naoComecou ? 'A impressora não começou: ver o que fazer' : 'Registrar a impressão que terminou'}</button>` : ''}
           ${!remoto ? `<label class="alternar"><input type="checkbox" id="kx-auto" ${st.auto ? 'checked' : ''}>Ligar junto com o Selecta 3D</label>` : ''}
@@ -273,7 +305,7 @@ function abrirHorariosJanelas() {
 function sugestaoTroca() {
   const st = IMP.estado;
   if (!st || !(st.slots || []).length) return null;
-  const slots = st.slots.map((s) => ({ n: s.slot + 1, cor: s.carregado ? norm(corParecida(s.cor)) : '' }));
+  const slots = st.slots.map((s) => ({ n: s.slot + 1, cor: s.carregado ? norm(corDoSlot(s)) : '' }));
   const proximas = fila().filter((r) => ['pronto para fatiar', 'fatiado'].includes(r.Status)).slice(0, 20);
   const horas = (r) => ((resumoEstimativa(estimativaDe(r.ID)) || {}).min || 60) / 60; // sem estimativa conta 1 h
   const coresR = (r) => coresDoTexto(r['Filamento/cor']).map((c) => norm(c.nome));
@@ -296,6 +328,14 @@ function sugestaoTroca() {
 
 // ------------------------------------------------------------------ ROLO DO ESTOQUE NO SLOT (A08)
 function rolosDosSlots() { return (IMP.estado && IMP.estado.rolos_slots) || {}; }
+// princ-v14 (2026-11-26, usuário): o azul R04 aparecia como "ciano" porque a cor que a impressora informa (#0086D6)
+// fica mais perto do ciano do estoque. Com um rolo escolhido para o slot, vale a cor desse rolo.
+function corDoSlot(s) {
+  if (!s || !s.carregado) return '';
+  const id = rolosDosSlots()[String(s.slot + 1)];
+  const rolo = id ? linhas('filamentos').find((r) => r.ID === id) : null;
+  return (rolo && rolo.Cor) || corParecida(s.cor);
+}
 function abrirRoloSlot(n) {
   const st = IMP.estado || {};
   const s = (st.slots || []).find((x) => x.slot + 1 === n) || {};
@@ -313,7 +353,7 @@ function abrirRoloSlot(n) {
       <p class="dica">Escolha à mão; a cor do slot só sugere. No registro da impressão, as gramas dessa cor já vêm neste rolo. O estoque só baixa quando você confirma o registro.</p>`,
     acoes: [{ rotulo: 'Cancelar' }, { rotulo: 'Salvar', primario: true, fn: async () => {
       IMP.estado = await api('/api/impressora/rolo-slot', { slot: n, rolo: $('#slot-rolo').value });
-      const el = $('#cartao-impressora'); if (el) el.innerHTML = htmlImpressora();
+      pintarImpressora();
       return true;
     } }],
   });
@@ -389,7 +429,7 @@ async function abrirDeteccaoCfg() {
   abrirModal({
     titulo: 'Detecção de falhas', sub: 'Modelo aberto do Obico (AGPL-3.0) rodando neste PC, na placa de vídeo.',
     corpo: `<div class="formulario">
-      <p class="inteiro">Serviço: ${d.servico ? '<span class="etiqueta lima">respondendo</span>' : 'não instalado ou parado. Para instalar: botão direito em <code>PROGRAMAS\SELECTA-3D\deteccao\instalar_deteccao.ps1</code> → Executar com o PowerShell (ver o LEIA-ME da pasta).'}</p>
+      <p class="inteiro">Serviço: ${d.servico ? '<span class="etiqueta lima">respondendo</span>' : 'não responde. Se já foi instalado, abra o Docker Desktop e espere "Engine running": o serviço volta sozinho e aqui muda para "respondendo" em até 1 minuto. Para instalar: botão direito em <code>PROGRAMAS\\SELECTA-3D\\deteccao\\instalar_deteccao.ps1</code> → Executar com o PowerShell (ver o LEIA-ME da pasta).'}</p>
       <label class="inteiro marcar-linha"><input type="checkbox" id="det-ligada" ${d.ligada ? 'checked' : ''} ${remoto ? 'disabled' : ''}> Analisar a câmera durante as impressões</label>
       <label>Sensibilidade<select class="seletor" id="det-sens" ${remoto ? 'disabled' : ''}>${['baixa', 'média', 'alta'].map((s) => `<option ${s === d.sensibilidade ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       <p class="inteiro dica">A cada 10 s uma foto; a média de várias fotos decide (como no Obico), então uma foto ruim sozinha não pausa. Os primeiros 5 minutos de cada impressão não contam. Na falha: <b>pausa</b>, guarda a foto em <code>IMPRESSOES/falhas/</code> e avisa (botão Avisos). Muitos falsos alarmes: baixe a sensibilidade.</p>
@@ -504,7 +544,7 @@ async function abrirTimelapseCfg() {
     acoes: [{ rotulo: 'Cancelar' }, { rotulo: 'Salvar', primario: true, fn: async () => {
       try { IMP.estado = { ...(await api('/api/impressora/timelapse', { ligado: $('#tl-ligado').checked, minutos: +$('#tl-min').value })), remoto: E.dados.remoto }; }
       catch (e) { aviso(e.message, true); throw e; }
-      const el = $('#cartao-impressora'); if (el) el.innerHTML = htmlImpressora();
+      pintarImpressora();
       return true;
     } }],
   });
@@ -515,8 +555,7 @@ async function kxAcao(acao, msg, corpo = {}) {
     if (msg) aviso(msg);
     IMP.estado = { ...(await api('/api/impressora/' + acao, corpo)), remoto: E.dados.remoto };
   } catch (e) { aviso(e.message, true); }
-  const el = $('#cartao-impressora');
-  if (el) el.innerHTML = htmlImpressora();
+  pintarImpressora();
 }
 
 // A05: confere as cores da peça com os slots do ACE (cor do slot → cor mais parecida do estoque)
@@ -525,11 +564,11 @@ function conferirSlots(cores, slots) {
   const usados = new Set();
   const ok = [], faltam = [];
   for (const cor of cores) {
-    const s = carregados.find((x) => !usados.has(x.slot) && norm(corParecida(x.cor)) === norm(cor));
+    const s = carregados.find((x) => !usados.has(x.slot) && norm(corDoSlot(x)) === norm(cor));
     if (s) { usados.add(s.slot); ok.push({ cor, slot: s.slot + 1, material: s.material || '' }); } else faltam.push(cor);
   }
   const vazios = (slots || []).filter((s) => !s.carregado).map((s) => s.slot + 1);
-  const livres = carregados.filter((s) => !usados.has(s.slot)).map((s) => ({ slot: s.slot + 1, cor: corParecida(s.cor) }));
+  const livres = carregados.filter((s) => !usados.has(s.slot)).map((s) => ({ slot: s.slot + 1, cor: corDoSlot(s) }));
   return { ok, faltam, vazios, livres };
 }
 
@@ -545,26 +584,67 @@ function htmlConferirSlots(cf, temSlots) {
 
 // princ-v02: o fatiado diz quais filamentos usa, na ordem do fatiador. A ponte não recebe mapa nenhum no envio:
 // o filamento N sai do slot N do ACE. A tela mostra esse par e compara as cores antes de mandar.
-function mapaDeSlots(fios, slots) {
+// princ-v11 (2026-11-26, usuário): em peça de uma cor só, confere o material; cor diferente vira só observação
+// (o fatiado guarda a cor padrão do perfil, que quase nunca é a do rolo carregado).
+// princ-v20 (2026-11-29, usuário): o slot de cada filamento pode ser trocado na janela (escolha = {filamento: slot});
+// o Selecta troca as linhas T0..T3 do G-code no envio, sem fatiar de novo.
+function mapaDeSlots(fios, slots, escolha = {}) {
+  const umaCor = (fios || []).length === 1;
   return (fios || []).map((f) => {
-    const s = (slots || []).find((x) => x.slot + 1 === f.id);
+    const slotN = escolha[f.id] || f.id;
+    const s = (slots || []).find((x) => x.slot + 1 === slotN);
     const carregado = !!(s && s.carregado);
     const corF = f.cor ? corParecida(f.cor) : '';
-    const corS = carregado ? corParecida(s.cor) : '';
-    return { ...f, carregado, corF, corS, hexS: carregado ? s.cor : '', material: carregado ? (s.material || '') : '',
-      ok: carregado && !!corF && norm(corF) === norm(corS) };
+    const corS = carregado ? corDoSlot(s) : '';
+    const material = carregado ? (s.material || '') : '';
+    const corOk = carregado && !!corF && norm(corF) === norm(corS);
+    const matOk = carregado && (!f.tipo || !material || norm(f.tipo) === norm(material));
+    return { ...f, slotN, carregado, corF, corS, hexS: carregado ? s.cor : '', material,
+      ok: umaCor ? matOk : corOk, corDif: umaCor && matOk && !corOk };
   });
 }
-function htmlMapaDeSlots(mapa, temSlots) {
+// Sugestão do botão "Ajustar": cada filamento usado vai para o slot carregado com a mesma cor (rolo do slot ou a cor
+// mais parecida do estoque); sem cor igual, o slot livre de cor mais perto (marcado "parecida"); sem slot livre, fica.
+function hexDaCor(nome) { const c = indiceCores().find((x) => norm(x.nome) === norm(nome)); return c ? c.hex : ''; }
+function sugerirSlots(fios, slots) {
+  const usados = (fios || []).filter((f) => f.gramas > 0);
+  const carregados = (slots || []).filter((s) => s.carregado);
+  const escolha = {}, parecidas = new Set(), ocupados = new Set();
+  for (const f of usados) {
+    const s = carregados.find((x) => !ocupados.has(x.slot) && f.cor && norm(corDoSlot(x)) === norm(corParecida(f.cor)));
+    if (s) { escolha[f.id] = s.slot + 1; ocupados.add(s.slot); }
+  }
+  const dist = (a, b) => { const x = hexRgb(a), y = hexRgb(b); return x && y ? x.reduce((t, v, i) => t + (v - y[i]) ** 2, 0) : Infinity; };
+  for (const f of usados.filter((u) => !escolha[u.id])) {
+    const livres = carregados.filter((x) => !ocupados.has(x.slot))
+      .map((x) => ({ x, d: dist(f.cor, hexDaCor(corDoSlot(x)) || x.cor) })).sort((a, b) => a.d - b.d);
+    if (livres.length && livres[0].d < Infinity) { escolha[f.id] = livres[0].x.slot + 1; ocupados.add(livres[0].x.slot); parecidas.add(f.id); }
+  }
+  for (const f of usados.filter((u) => !escolha[u.id])) {
+    const livre = [f.id, 1, 2, 3, 4].find((n) => !ocupados.has(n - 1));
+    if (livre) { escolha[f.id] = livre; ocupados.add(livre - 1); }
+  }
+  return { escolha, parecidas };
+}
+const mesmaEscolha = (a, b, fios) => (fios || []).filter((f) => f.gramas > 0).every((f) => (a[f.id] || f.id) === (b[f.id] || f.id));
+const ehNormal = (escolha, fios) => mesmaEscolha(escolha, {}, fios);
+function htmlMapaDeSlots(mapa, temSlots, opc = {}) {
   const ruins = mapa.filter((m) => !m.ok);
-  const linha = (m) => `<li class="${m.ok ? '' : 'ruim'}"><span class="kx-slot"><i style="background:${esc(m.cor || 'transparent')}"></i>filamento ${m.id} · ${esc(m.tipo || '?')} <small>${esc(m.corF || '?')}${m.gramas ? ` · ${fmtNum(m.gramas, 1)} g` : ''}</small></span>
+  const nomeSlot = (s, n) => (s && s.carregado ? `${esc(s.material || '?')} · ${esc(corDoSlot(s))}` : (temSlots ? 'vazio' : 'não li'));
+  const destino = (m) => opc.trocar && m.gramas > 0
+    ? `<span class="kx-slot ${m.carregado ? '' : 'vazio'}"><i style="background:${esc(m.hexS || 'transparent')}"></i><select class="seletor kx-slot-sel" data-fio="${m.id}" aria-label="Slot do filamento ${m.id}">
+        ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${n === m.slotN ? 'selected' : ''}>slot ${n} · ${nomeSlot((opc.slots || []).find((x) => x.slot + 1 === n), n)}</option>`).join('')}</select></span>`
+    : `<span class="kx-slot ${m.carregado ? '' : 'vazio'}"><i style="background:${esc(m.hexS || 'transparent')}"></i>slot ${m.slotN} · ${m.carregado ? `${esc(m.material || '?')} <small>${esc(m.corS)}</small>` : (temSlots ? 'vazio' : 'não li')}</span>`;
+  const linha = (m) => `<li class="${m.ok ? '' : 'ruim'}"><span class="kx-slot"><i style="background:${esc(m.cor || 'transparent')}"></i>filamento ${m.id} · ${esc(m.tipo || '?')} <small>${esc(m.nome ? m.nome.replace(/^(PLA|PETG|ABS|TPU) Print Pulse /i, '') : (m.corF || '?'))}${m.gramas ? ` · ${fmtNum(m.gramas, 1)} g` : ' · não usado'}</small></span>
     <b class="seta-slot">→</b>
-    <span class="kx-slot ${m.carregado ? '' : 'vazio'}"><i style="background:${esc(m.hexS || 'transparent')}"></i>slot ${m.id} · ${m.carregado ? `${esc(m.material || '?')} <small>${esc(m.corS)}</small>` : (temSlots ? 'vazio' : 'não li')}</span>
-    <b>${m.ok ? '✓' : '✗'}</b></li>`;
+    ${destino(m)}
+    <b>${m.ok ? ((opc.parecidas || new Set()).has(m.id) ? '≈' : '✓') : '✗'}</b></li>`;
+  const difs = mapa.filter((m) => m.corDif);
+  const obs = difs.length ? `<div class="dica">Observação: a cor do fatiado (${difs.map((m) => esc(m.corF || '?')).join(', ')}) é diferente da do slot (${difs.map((m) => esc(m.corS || '?')).join(', ')}). Em peça de uma cor isso não muda a impressão: vale o rolo que está no slot.</div>` : '';
   return `<div class="inteiro conferir-slots ${ruins.length ? 'aviso-slots' : 'tudo-certo'}">
-    <b>${!temSlots ? 'Não consegui ler os slots do ACE: confira na tela da impressora' : ruins.length ? `${ruins.length} filamento${ruins.length > 1 ? 's não batem' : ' não bate'} com o slot` : 'Cada filamento do fatiado está no slot certo'}</b>
-    <ul class="mapa-slots">${mapa.map(linha).join('')}</ul>
-    <small>O filamento N do fatiado sai do slot N do ACE. A cor do slot é comparada com a cor mais parecida do estoque${mapa.length === 1 ? '; em peça de uma cor só, a ponte usa o "slot padrão" configurado nela (de fábrica, o 1)' : ''}. Na primeira impressão colorida, confira também na tela da impressora antes de sair de perto.</small></div>`;
+    <b>${!temSlots ? 'Não consegui ler os slots do ACE: confira na tela da impressora' : ruins.length ? (mapa.length === 1 ? 'O material do slot não é o do fatiado' : `${ruins.length} filamento${ruins.length > 1 ? 's não batem' : ' não bate'} com o slot`) : (mapa.length === 1 ? 'O material do slot é o do fatiado' : 'Cada filamento do fatiado está no slot certo')}</b>
+    <ul class="mapa-slots">${mapa.map(linha).join('')}</ul>${obs}${opc.extra || ''}
+    <small>${opc.trocado ? 'Ordem trocada: no envio, o Selecta muda as trocas de filamento do G-code (T0 a T3) para sair de cada slot escolhido; o arquivo fatiado não muda.' : 'O filamento N do fatiado sai do slot N do ACE.'} A cor do slot é comparada com a cor mais parecida do estoque${mapa.length === 1 ? '; em peça de uma cor só, a ponte usa o "slot padrão" configurado nela (de fábrica, o 1)' : ''}. Na primeira impressão colorida, confira também na tela da impressora antes de sair de perto.</small></div>`;
 }
 
 async function abrirImprimirKX(r, caminho) {
@@ -575,39 +655,69 @@ async function abrirImprimirKX(r, caminho) {
   if (st.aguardando_inicio) { aviso('Já mandei um arquivo e a Kobra X ainda não começou. Espere ou cancele no cartão dela, no Painel.', true); return; }
   if (kxImprimindo()) { aviso('A Kobra X já está imprimindo.', true); return; }
   let fios = [];
-  try { fios = (await api('/api/impressora/filamentos', { caminho })).filamentos || []; } catch { /* arquivo sem a lista: cai na conferência por cor */ }
+  let podeRemapear = false;
+  try {
+    const resp = await api('/api/impressora/filamentos', { caminho });
+    fios = resp.filamentos || [];
+    podeRemapear = !!resp.remapear; // o Selecta aberto antes da princ-v20 não troca os slots: a janela não oferece
+  } catch { /* arquivo sem a lista: cai na conferência por cor */ }
   const coresPeca = r ? coresDoTexto(r['Filamento/cor']).map((c) => c.nome) : [];
   const temSlots = (st.slots || []).length > 0;
   const slots = (st.slots || []).filter((s) => s.carregado);
-  const mapa = mapaDeSlots(fios, st.slots);
+  // princ-v20: peça de várias cores pode trocar o slot de cada filamento (botão "Ajustar" ou à mão)
+  const usadosV = fios.filter((f) => f.gramas > 0);
+  // fatiado de antes da princ-v20 sem a cor do rolo: a cor dele é a padrão do perfil e a sugestão sairia errada
+  const semCorReal = usadosV.some((f) => f.cor_real === false);
+  const trocar = podeRemapear && temSlots && usadosV.length > 1;
+  const sug = trocar ? sugerirSlots(fios, st.slots) : { escolha: {}, parecidas: new Set() };
+  let escolha = {};
+  const parecidasAgora = () => (mesmaEscolha(escolha, sug.escolha, fios) ? sug.parecidas : new Set());
+  const montarMapa = () => mapaDeSlots(fios, st.slots, escolha);
+  const repetidos = () => { const v = fios.filter((f) => f.gramas > 0).map((f) => escolha[f.id] || f.id); return v.length !== new Set(v).size; };
+  const htmlMapa = () => {
+    const m = montarMapa();
+    const podeAjustar = trocar && !semCorReal && !mesmaEscolha(escolha, sug.escolha, fios) && m.some((x) => !x.ok && x.gramas > 0);
+    const extra = (repetidos() ? '<div class="faixa-aviso">Dois filamentos estão no mesmo slot: escolha um slot para cada um.</div>' : '')
+      + (trocar && semCorReal ? '<div class="faixa-aviso">Este fatiado é de antes da correção das cores: a cor que ele guarda é a padrão do perfil (laranja ou branco), não a do rolo. Escolha o slot de cada filamento à mão ou fatie de novo.</div>' : '')
+      + (podeAjustar ? `<div class="kx-ajustar"><button type="button" class="botao primario" id="kx-ajustar">Ajustar pelos slots carregados</button>
+          <span class="dica">Põe cada filamento no slot que tem a cor dele${sug.parecidas.size ? ' (≈: cor só parecida, confira)' : ''}, sem fatiar de novo.</span></div>` : '')
+      + (trocar && !ehNormal(escolha, fios) ? '<div class="kx-ajustar"><button type="button" class="botao" id="kx-desfazer">Voltar à ordem do fatiado</button></div>' : '');
+    return htmlMapaDeSlots(m, temSlots, { trocar, slots: st.slots, parecidas: parecidasAgora(), trocado: !ehNormal(escolha, fios), extra });
+  };
   const conf = !fios.length && temSlots ? conferirSlots(coresPeca, st.slots) : { ok: [], faltam: [], vazios: [], livres: [] };
-  const naoBate = fios.length ? (temSlots ? mapa.filter((m) => !m.ok).map((m) => `filamento ${m.id} (${m.corF || '?'})`) : []) : conf.faltam;
+  const naoBateAgora = () => (fios.length ? (temSlots ? montarMapa().filter((m) => !m.ok && (m.gramas > 0 || fios.length === 1)).map((m) => `filamento ${m.id} (${m.corF || '?'}) no slot ${m.slotN}`) : []) : conf.faltam);
+  const naoBate = naoBateAgora();
   // purga maior quando uma cor clara entra depois de uma escura (All3DP; decisão de 23/11)
+  const mapa = montarMapa();
   const claras = mapa.filter((m) => /branc|amarel|bege|creme|natural|transparente/i.test(m.corF));
   const purga = mapa.length > 1 && claras.length ? `<div class="inteiro dica">Cor clara no meio de escuras (${claras.map((m) => esc(m.corF)).join(', ')}): se a cor clara sair manchada, aumente o volume de purga dessa troca no fatiador e fatie de novo.</div>` : '';
   abrirModal({
     titulo: 'Imprimir na Kobra X',
     sub: `${r ? `${r.ID} · ${r['Peça']} · ` : ''}${nomeArquivo(caminho)}`,
     corpo: `<div class="formulario">
-      ${fios.length ? htmlMapaDeSlots(mapa, temSlots) : `
+      ${fios.length ? `<div class="inteiro" id="kx-mapa">${htmlMapa()}</div>` : `
       ${coresPeca.length ? `<div class="inteiro"><b>Cores da peça:</b> ${coresPeca.map(esc).join(', ')}</div>` : ''}
-      ${slots.length ? `<div class="inteiro"><b>No ACE agora:</b><div class="kx-slots">${slots.map((s) => `<span class="kx-slot"><i style="background:${esc(s.cor)}"></i>${s.slot + 1} · ${esc(s.material)} <small>${esc(corParecida(s.cor))}</small></span>`).join('')}</div></div>` : ''}
+      ${slots.length ? `<div class="inteiro"><b>No ACE agora:</b><div class="kx-slots">${slots.map((s) => `<span class="kx-slot"><i style="background:${esc(s.cor)}"></i>${s.slot + 1} · ${esc(s.material)} <small>${esc(corDoSlot(s))}</small></span>`).join('')}</div></div>` : ''}
       ${coresPeca.length ? htmlConferirSlots(conf, temSlots) : ''}`}
       ${purga}
       <label class="inteiro marcar-linha"><input type="checkbox" id="kx-mesa"> A mesa está limpa e livre</label>
       <label class="inteiro marcar-linha"><input type="checkbox" id="kx-fios"> Conferi os slots acima com o que está no ACE</label>
-      ${naoBate.length ? '<label class="inteiro marcar-linha aviso-slots"><input type="checkbox" id="kx-mesmo-assim"> Imprimir mesmo assim (sei que as cores não batem com os slots)</label>' : ''}
+      <label class="inteiro marcar-linha aviso-slots" id="kx-mesmo-assim-linha" ${naoBate.length ? '' : 'hidden'}><input type="checkbox" id="kx-mesmo-assim"> Imprimir mesmo assim (sei que o fatiado não bate com os slots)</label>
       <p class="dica inteiro">O G-code vai pela rede e a impressora começa sozinha, depois de aquecer e nivelar. Fique por perto nos primeiros minutos. ${r ? `A peça ${esc(r.ID)} passa para "imprimindo"; no fim, o programa abre o registro já preenchido (o estoque só baixa quando você confirmar).` : ''}</p>
     </div>`,
     acoes: [
       { rotulo: 'Cancelar' },
       { rotulo: 'Imprimir', primario: true, fn: async () => {
         if (!$('#kx-mesa').checked || !$('#kx-fios').checked) { aviso('Confira a mesa e os slots e marque as duas caixas.', true); throw new Error('falta confirmar'); }
-        if (naoBate.length && !($('#kx-mesmo-assim') || {}).checked) { aviso(`Não bate: ${naoBate.join(', ')}. Troque o rolo ou marque "Imprimir mesmo assim".`, true); throw new Error('cores'); }
+        if (repetidos()) { aviso('Dois filamentos estão no mesmo slot: escolha um slot para cada um.', true); throw new Error('slots'); }
+        const agora = naoBateAgora();
+        if (agora.length && !($('#kx-mesmo-assim') || {}).checked) { aviso(`Não bate: ${agora.join(', ')}. Use "Ajustar pelos slots carregados", troque o rolo ou marque "Imprimir mesmo assim".`, true); throw new Error('cores'); }
+        const mapaEnvio = trocar && !ehNormal(escolha, fios)
+          ? Object.fromEntries(fios.filter((f) => f.gramas > 0).map((f) => [f.id, escolha[f.id] || f.id])) : null;
         E.salvando = true;
         try {
-          await api('/api/impressora/imprimir', { caminho, peca: r ? r.ID : '' });
-          aviso('Enviado. Esperando a Kobra X começar.');
+          await api('/api/impressora/imprimir', { caminho, peca: r ? r.ID : '', ...(mapaEnvio ? { mapa: mapaEnvio } : {}) });
+          aviso(mapaEnvio ? `Enviado com a ordem trocada (${Object.entries(mapaEnvio).map(([f, s]) => `${f}→${s}`).join(', ')}). Esperando a Kobra X começar.` : 'Enviado. Esperando a Kobra X começar.');
         } catch (e) {
           // o envio falhou: nada mudou na fila; mostra o que fazer, com o plano B à mão
           setTimeout(() => abrirFalhaEnvio(r, caminho, e.message), 150);
@@ -620,6 +730,23 @@ async function abrirImprimirKX(r, caminho) {
         return true;
       } },
     ],
+  });
+  const caixa = $('#kx-mapa');
+  if (!caixa) return;
+  const redesenhar = () => {
+    caixa.innerHTML = htmlMapa();
+    const linhaMesmo = $('#kx-mesmo-assim-linha');
+    if (linhaMesmo) linhaMesmo.hidden = !naoBateAgora().length;
+  };
+  caixa.addEventListener('click', (ev) => {
+    if (ev.target.closest('#kx-ajustar')) { escolha = { ...sug.escolha }; redesenhar(); }
+    else if (ev.target.closest('#kx-desfazer')) { escolha = {}; redesenhar(); }
+  });
+  caixa.addEventListener('change', (ev) => {
+    const sel = ev.target.closest('.kx-slot-sel');
+    if (!sel) return;
+    escolha = { ...escolha, [Number(sel.dataset.fio)]: Number(sel.value) };
+    redesenhar();
   });
 }
 

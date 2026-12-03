@@ -127,6 +127,7 @@ class Deteccao:
         self._alertou = False
         self.ultimo = {}
         self.servico_ok = None
+        self._ult_verif = 0.0
         if self.config is not None and not self._cfg("deteccao_token"):
             # senha do serviço local; o instalar_deteccao.ps1 lê daqui (fica só no config.json, fora da pasta)
             self._gravar_cfg("deteccao_token", secrets.token_urlsafe(24))
@@ -163,6 +164,7 @@ class Deteccao:
 
     # ------------------------------------------------------------ serviço
     def verificar_servico(self):
+        self._ult_verif = time.monotonic()
         try:
             with urllib.request.urlopen(self.servico + "/hc/", timeout=3) as r:
                 self.servico_ok = r.read(20).strip() == b"ok"
@@ -200,6 +202,10 @@ class Deteccao:
             return None
         agora = st.get("estado")
         if agora != "printing":
+            # fora da impressão, confere o serviço a cada minuto: abrir o Docker Desktop depois do Selecta 3D
+            # passa a aparecer como "respondendo" sem fechar o programa
+            if self._analisar is None and time.monotonic() - self._ult_verif >= 60:
+                self.verificar_servico()
             if agora not in ("paused",):
                 self._prev = None  # impressão acabou: a próxima começa do zero
                 self._alertou = False

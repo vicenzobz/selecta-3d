@@ -706,7 +706,7 @@ button.kx-slot:hover { border-color: var(--lima); }
 /* A12: detecção de falhas */
 .deteccao-linha { margin-top: 6px; }
 .deteccao-alerta { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 14px; margin-top: 10px; padding: 12px; border: 1px solid #e0453a; border-radius: 3px; background: rgba(224, 69, 58, .08); }
-.deteccao-alerta img { width: 160px; border-radius: 3px; }
+.deteccao-alerta img { width: 160px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 3px; }
 @media (max-width: 720px) { .deteccao-alerta { grid-template-columns: 1fr; } .deteccao-alerta img { width: 100%; } }
 .deteccao-alerta, .deteccao-alerta > div, .deteccao-linha { min-width: 0; overflow-wrap: anywhere; }
 .deteccao-alerta code, .deteccao-linha code { white-space: normal; word-break: break-all; }
@@ -771,7 +771,9 @@ details.recolhivel[open] > summary { margin-bottom: 14px; }
 .fator-aprendido { margin: 8px 0 4px; }
 .camada1-alerta { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 14px; margin-top: 12px; padding: 14px; border-radius: 3px;
   border: 1px solid var(--lima); background: rgba(var(--lima-rgb), .07); }
-.camada1-alerta img { width: 140px; border-radius: 3px; cursor: zoom-in; }
+.camada1-alerta img { width: 140px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 3px; cursor: zoom-in; }
+/* princ-v18: a página não acompanha o cartão da Kobra X quando ele é refeito (a rolagem descia no celular) */
+.cartao-impressora, .cartao-impressora * { overflow-anchor: none; }
 @media (max-width: 720px) { .camada1-alerta { grid-template-columns: 1fr; } .camada1-alerta img { width: 100%; } }
 /* F3, F4, F5 e D-g: histórico */
 .foto-hist { display: block; width: 72px; height: 54px; object-fit: cover; border-radius: 3px; margin-top: 6px; cursor: pointer; }
@@ -1007,3 +1009,9 @@ select.status { font-size: 11px; letter-spacing: .05em; padding-left: 10px; }
 .fat-caminho { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .fat-caminho code { padding: 6px 9px; background: var(--palco); border: 1px solid var(--linha-forte); word-break: break-all; }
 .fat-orca-nota { border-left: 4px solid var(--verde); margin-top: 18px; }
+
+/* princ-v20: trocar o slot de cada filamento na janela de imprimir */
+.marcar-linha[hidden] { display: none !important; }
+.kx-ajustar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
+.mapa-slots .kx-slot-sel { min-width: 0; padding: 2px 6px; font-size: 12.5px; }
+.mapa-slots .kx-slot .kx-slot-sel { border: 0; background: transparent; color: inherit; }

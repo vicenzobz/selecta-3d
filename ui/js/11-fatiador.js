@@ -52,6 +52,17 @@ const nomeArquivo = (c) => String(c || '').split('/').pop();
 
 // cor de cada filamento para a estimativa: as cores da peça na fila (na ordem) ou o rolo de cor mais parecida
 function hexRgb(h) { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; }
+// princ-v16 (2026-11-27, usuário): o F05 tinha "placa + chaves" na coluna Arquivo e saiu só com a placa.
+// O fatiador fatia um arquivo por vez: quando a peça tem mais de um modelo, avisa quais ficam de fora.
+function avisoVariosArquivos(id, caminho) {
+  const r = id && caminho ? fila().find((x) => x.ID === id) : null;
+  const outros = ((r && r._arquivos) || []).filter((a) => a.existe && !a.pasta && ehFatiavel(a.caminho) && a.caminho !== caminho);
+  if (!outros.length) return '';
+  return `<div class="inteiro faixa-aviso">A peça ${esc(id)} tem mais de um arquivo na fila, e aqui só <b>${esc(nomeArquivo(caminho || ''))}</b> vai ser fatiado.
+    Ficam de fora: ${outros.map((a) => `<b>${esc(nomeArquivo(a.caminho))}</b>`).join(', ')}.
+    Para sair tudo na mesma mesa, use "Abrir no ${esc(nomeFatiador())}", junte os modelos, salve um 3MF só e indique ele na peça. Ou separe numa peça própria da fila.</div>`;
+}
+
 function corParecida(hex) {
   const a = hexRgb(hex);
   if (!a) return '';
@@ -148,7 +159,7 @@ function telaFatiador() {
           <select id="fat-peca" data-fat="peca"><option value="">nenhuma</option>
             ${ativas.map((r) => `<option value="${esc(r.ID)}" ${r.ID === peca ? 'selected' : ''}>${esc(r.ID)} · ${esc(curto(r['Peça'], 60))}${sugeridas.includes(r.ID) ? ' (usa este arquivo)' : ''}</option>`).join('')}</select>
         </label>
-        ${peca ? `<label class="inteiro fat-salvar"><input type="checkbox" id="fat-salvar" data-fat="salvar" ${salvarAuto ? 'checked' : ''}>Salvar estimativa: ao terminar, gravar tempo e gramas em ${esc(peca)} e marcá-la como fatiada</label>` : ''}
+        ${avisoVariosArquivos(peca, f.caminho)}${peca ? `<label class="inteiro fat-salvar"><input type="checkbox" id="fat-salvar" data-fat="salvar" ${salvarAuto ? 'checked' : ''}>Salvar estimativa: ao terminar, gravar tempo e gramas em ${esc(peca)} e marcá-la como fatiada</label>` : ''}
       </div>
       <div class="modal-acoes" style="margin-top:18px">
         <button class="botao" data-acao="fat-orca" ${dadosCaminho(f.caminho || '')} ${!st.disponivel || !f.caminho ? 'disabled' : ''} title="Abre o modelo na janela do ${nomeFatiador()} para pintar cores, girar, pôr suporte ou mudar qualquer configuração">${ICONE.abrir}Abrir no ${nomeFatiador()}</button>

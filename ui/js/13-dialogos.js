@@ -178,7 +178,7 @@ function janelaAgora(d = new Date()) {
 }
 function sugestoesProxima(excluir) {
   const st = IMP.estado || {};
-  const carregadas = new Set((st.slots || []).filter((x) => x.carregado && x.cor).map((x) => norm(corParecida(x.cor))));
+  const carregadas = new Set((st.slots || []).filter((x) => x.carregado && x.cor).map((x) => norm(corDoSlot(x))));
   const jan = janelaAgora();
   const lista = fila().filter((r) => r.ID !== excluir && ['fatiado', 'pronto para fatiar'].includes(r.Status));
   return lista.map((r, ordem) => {
