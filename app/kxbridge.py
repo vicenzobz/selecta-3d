@@ -206,9 +206,24 @@ def validar_mapa(mapa, usados=()):
     return None if all(k == v for k, v in m.items()) else m
 
 
+RE_CAMADA1 = re.compile(rb"^;LAYER_CHANGE\r?$", re.M)
+
+
 def remapear_gcode(dados, mapa):
-    """G-code com o filamento N saindo do slot mapa[N]: troca as linhas Tn e reordena as cores do cabeçalho."""
+    """G-code com o filamento N saindo do slot mapa[N]: troca as linhas Tn e reordena as cores do cabeçalho.
+    princ-v24 (2026-12-04, usuário): peça de uma cor fatiada como filamento 1 não tem linha T nenhuma (o fatiador não
+    troca para a ferramenta inicial T0) e a impressora usa o slot 1. Para sair de outro slot, entra uma linha Tn antes
+    da primeira camada, no mesmo ponto em que o fatiador põe a troca quando a peça é fatiada como filamento N."""
     if not mapa:
+        return dados
+    if not RE_TROCA.search(dados) and mapa.get(1, 1) != 1:
+        m = RE_CAMADA1.search(dados)
+        if not m:
+            raise ErroDados("não achei a primeira camada no G-code para pôr a troca de slot; fatie a peça como o "
+                            "filamento do slot que quer usar")
+        fim = b"\r\n" if dados[m.end() - 1:m.end()] == b"\r" else b"\n"
+        dados = (dados[:m.start()] + b"; Selecta 3D: peca de uma cor saindo do slot " + str(mapa[1]).encode() + fim
+                 + b"T" + str(mapa[1] - 1).encode() + fim + dados[m.start():])
         return dados
     dados = RE_TROCA.sub(lambda m: m.group(1) + str(mapa[int(m.group(2)) + 1] - 1).encode() + m.group(3), dados)
 
@@ -799,7 +814,8 @@ class KXBridge:
         if not os.path.isfile(caminho):
             raise ErroDados("arquivo não encontrado")
         # "remapear": a tela só oferece trocar os slots quando o programa já sabe trocar (princ-v20)
-        return {"filamentos": filamentos_do_arquivo(caminho), "remapear": True}
+        # "uma_cor": princ-v24, sabe pôr a troca no G-code de peça de uma cor sem linha T
+        return {"filamentos": filamentos_do_arquivo(caminho), "remapear": True, "uma_cor": True}
 
     def diagnostico(self):
         """Guarda as respostas de leitura da ponte num arquivo, para conferir a interface da versão instalada.

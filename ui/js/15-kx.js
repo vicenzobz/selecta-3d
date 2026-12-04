@@ -591,6 +591,7 @@ function htmlConferirSlots(cf, temSlots) {
 // (o fatiado guarda a cor padrão do perfil, que quase nunca é a do rolo carregado).
 // princ-v20 (2026-11-29, usuário): o slot de cada filamento pode ser trocado na janela (escolha = {filamento: slot});
 // o Selecta troca as linhas T0..T3 do G-code no envio, sem fatiar de novo.
+// princ-v24 (2026-12-04, usuário): peça de uma cor também escolhe o slot (o Selecta põe a linha T no G-code).
 function mapaDeSlots(fios, slots, escolha = {}) {
   const umaCor = (fios || []).length === 1;
   return (fios || []).map((f) => {
@@ -647,7 +648,7 @@ function htmlMapaDeSlots(mapa, temSlots, opc = {}) {
   return `<div class="inteiro conferir-slots ${ruins.length ? 'aviso-slots' : 'tudo-certo'}">
     <b>${!temSlots ? 'Não consegui ler os slots do ACE: confira na tela da impressora' : ruins.length ? (mapa.length === 1 ? 'O material do slot não é o do fatiado' : `${ruins.length} filamento${ruins.length > 1 ? 's não batem' : ' não bate'} com o slot`) : (mapa.length === 1 ? 'O material do slot é o do fatiado' : 'Cada filamento do fatiado está no slot certo')}</b>
     <ul class="mapa-slots">${mapa.map(linha).join('')}</ul>${obs}${opc.extra || ''}
-    <small>${opc.trocado ? 'Ordem trocada: no envio, o Selecta muda as trocas de filamento do G-code (T0 a T3) para sair de cada slot escolhido; o arquivo fatiado não muda.' : 'O filamento N do fatiado sai do slot N do ACE.'} A cor do slot é comparada com a cor mais parecida do estoque${mapa.length === 1 ? '; em peça de uma cor só, a ponte usa o "slot padrão" configurado nela (de fábrica, o 1)' : ''}. Na primeira impressão colorida, confira também na tela da impressora antes de sair de perto.</small></div>`;
+    <small>${opc.trocado ? (mapa.length === 1 ? 'Slot trocado: no envio, o Selecta põe no G-code a troca para o slot escolhido; o arquivo fatiado não muda.' : 'Ordem trocada: no envio, o Selecta muda as trocas de filamento do G-code (T0 a T3) para sair de cada slot escolhido; o arquivo fatiado não muda.') : (mapa.length === 1 && opc.trocar ? 'O filamento do fatiado sai do slot escolhido acima.' : 'O filamento N do fatiado sai do slot N do ACE.')} A cor do slot é comparada com a cor mais parecida do estoque. ${mapa.length === 1 ? 'Na primeira vez com outro slot, confira na tela da impressora qual slot ela puxou.' : 'Na primeira impressão colorida, confira também na tela da impressora antes de sair de perto.'}</small></div>`;
 }
 
 async function abrirImprimirKX(r, caminho) {
@@ -659,10 +660,12 @@ async function abrirImprimirKX(r, caminho) {
   if (kxImprimindo()) { aviso('A Kobra X já está imprimindo.', true); return; }
   let fios = [];
   let podeRemapear = false;
+  let podeUmaCor = false;
   try {
     const resp = await api('/api/impressora/filamentos', { caminho });
     fios = resp.filamentos || [];
     podeRemapear = !!resp.remapear; // o Selecta aberto antes da princ-v20 não troca os slots: a janela não oferece
+    podeUmaCor = !!resp.uma_cor; // e antes da princ-v24 não sabe trocar o slot de peça de uma cor
   } catch { /* arquivo sem a lista: cai na conferência por cor */ }
   const coresPeca = r ? coresDoTexto(r['Filamento/cor']).map((c) => c.nome) : [];
   const temSlots = (st.slots || []).length > 0;
@@ -671,7 +674,7 @@ async function abrirImprimirKX(r, caminho) {
   const usadosV = fios.filter((f) => f.gramas > 0);
   // fatiado de antes da princ-v20 sem a cor do rolo: a cor dele é a padrão do perfil e a sugestão sairia errada
   const semCorReal = usadosV.some((f) => f.cor_real === false);
-  const trocar = podeRemapear && temSlots && usadosV.length > 1;
+  const trocar = podeRemapear && temSlots && (usadosV.length > 1 || (usadosV.length === 1 && podeUmaCor));
   const sug = trocar ? sugerirSlots(fios, st.slots) : { escolha: {}, parecidas: new Set() };
   let escolha = {};
   const parecidasAgora = () => (mesmaEscolha(escolha, sug.escolha, fios) ? sug.parecidas : new Set());
@@ -679,12 +682,12 @@ async function abrirImprimirKX(r, caminho) {
   const repetidos = () => { const v = fios.filter((f) => f.gramas > 0).map((f) => escolha[f.id] || f.id); return v.length !== new Set(v).size; };
   const htmlMapa = () => {
     const m = montarMapa();
-    const podeAjustar = trocar && !semCorReal && !mesmaEscolha(escolha, sug.escolha, fios) && m.some((x) => !x.ok && x.gramas > 0);
+    const podeAjustar = trocar && !semCorReal && !mesmaEscolha(escolha, sug.escolha, fios) && m.some((x) => (!x.ok || x.corDif) && x.gramas > 0);
     const extra = (repetidos() ? '<div class="faixa-aviso">Dois filamentos estão no mesmo slot: escolha um slot para cada um.</div>' : '')
       + (trocar && semCorReal ? '<div class="faixa-aviso">Este fatiado é de antes da correção das cores: a cor que ele guarda é a padrão do perfil (laranja ou branco), não a do rolo. Escolha o slot de cada filamento à mão ou fatie de novo.</div>' : '')
       + (podeAjustar ? `<div class="kx-ajustar"><button type="button" class="botao primario" id="kx-ajustar">Ajustar pelos slots carregados</button>
           <span class="dica">Põe cada filamento no slot que tem a cor dele${sug.parecidas.size ? ' (≈: cor só parecida, confira)' : ''}, sem fatiar de novo.</span></div>` : '')
-      + (trocar && !ehNormal(escolha, fios) ? '<div class="kx-ajustar"><button type="button" class="botao" id="kx-desfazer">Voltar à ordem do fatiado</button></div>' : '');
+      + (trocar && !ehNormal(escolha, fios) ? `<div class="kx-ajustar"><button type="button" class="botao" id="kx-desfazer">${usadosV.length === 1 ? `Voltar ao slot do fatiado (${usadosV[0].id})` : 'Voltar à ordem do fatiado'}</button></div>` : '');
     return htmlMapaDeSlots(m, temSlots, { trocar, slots: st.slots, parecidas: parecidasAgora(), trocado: !ehNormal(escolha, fios), extra });
   };
   const conf = !fios.length && temSlots ? conferirSlots(coresPeca, st.slots) : { ok: [], faltam: [], vazios: [], livres: [] };
@@ -720,7 +723,7 @@ async function abrirImprimirKX(r, caminho) {
         E.salvando = true;
         try {
           await api('/api/impressora/imprimir', { caminho, peca: r ? r.ID : '', ...(mapaEnvio ? { mapa: mapaEnvio } : {}) });
-          aviso(mapaEnvio ? `Enviado com a ordem trocada (${Object.entries(mapaEnvio).map(([f, s]) => `${f}→${s}`).join(', ')}). Esperando a Kobra X começar.` : 'Enviado. Esperando a Kobra X começar.');
+          aviso(mapaEnvio && usadosV.length === 1 ? `Enviado saindo do slot ${Object.values(mapaEnvio)[0]}. Esperando a Kobra X começar.` : mapaEnvio ? `Enviado com a ordem trocada (${Object.entries(mapaEnvio).map(([f, s]) => `${f}→${s}`).join(', ')}). Esperando a Kobra X começar.` : 'Enviado. Esperando a Kobra X começar.');
         } catch (e) {
           // o envio falhou: nada mudou na fila; mostra o que fazer, com o plano B à mão
           setTimeout(() => abrirFalhaEnvio(r, caminho, e.message), 150);
