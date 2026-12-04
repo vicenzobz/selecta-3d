@@ -90,6 +90,7 @@ document.addEventListener('click', async (ev) => {
     case 'estimar': return abrirEstimar(acharFila(d.id));
     case 'fat-fatiar': return fatiarAgora();
     case 'fat-estimar': return estimarDoFatiamento(d.id);
+    case 'fat-fila': return porNaFilaDoFatiamento(d.id, d.caminho);
     case 'kx-imprimir': return abrirImprimirKX(d.id ? acharFila(d.id) : null, d.caminho);
     case 'kx-ligar': return kxAcao('ligar', 'Ligando a ponte…');
     case 'kx-desligar': return kxAcao('desligar', 'Ponte desligada.');

@@ -160,7 +160,10 @@ function abrirFormulario(tipo, registro, indice, preset) {
   const F = FORMS[tipo];
   const novo = !registro;
   const valores = registro || { ...Object.fromEntries(F.campos.map((d) => [d.c, d.padrao ?? (d.tipo === 'select' ? d.opcoes[0] : '')])), ...(preset || {}) };
-  if (novo && tipo === 'fila') { valores.Prioridade = '4'; valores.Status = 'aguardando modelo'; valores['Arquivo (caminho relativo)'] = ''; }
+  if (novo && tipo === 'fila') { // princ-v25: o que vier pronto (ex.: Pôr na fila do fatiador) vale
+    const p = preset || {};
+    valores.Prioridade = p.Prioridade || '4'; valores.Status = p.Status || 'aguardando modelo'; valores['Arquivo (caminho relativo)'] = p['Arquivo (caminho relativo)'] || '';
+  }
   if (novo && (tipo === 'compra')) { valores.Data = E.dados.hoje; valores.Status = 'a comprar'; }
   if (novo && tipo === 'projeto') valores.Status = 'ativo';
   if (novo && tipo === 'prazo') valores.Data = E.dados.hoje;

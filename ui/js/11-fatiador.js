@@ -175,7 +175,8 @@ function telaFatiador() {
     </section>`;
 
   const linhaTrab = (t) => {
-    const r = t.peca ? acharFila(t.peca) : null;
+    const pid = t.peca || pecaDoFatiado(t.arquivo);
+    const r = pid ? acharFila(pid) : null;
     const quando = new Date(t.inicio * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const perfil = t.modo === 'projeto' ? 'configurações do 3MF' : perfilFat(st, t);
     let res = '';
@@ -193,7 +194,8 @@ function telaFatiador() {
       <div>${res}</div>
       <div class="acoes">
         ${t.status === 'concluido' && t.peca ? `<button class="botao pequeno ${t.salvo ? '' : 'primario'}" data-acao="fat-estimar" data-id="${esc(t.id)}">${t.salvo ? 'Ajustar estimativa' : `Salvar estimativa de ${esc(t.peca)}`}</button>` : ''}
-        ${t.status === 'concluido' && t.arquivo && podeImprimirKX() ? botaoIcone('kx-imprimir', 'impressoes', 'Imprimir na Kobra X', `${dadosCaminho(t.arquivo)} data-id="${esc(t.peca || '')}"`) : ''}
+        ${t.status === 'concluido' && t.arquivo && !pid ? `<button class="botao pequeno primario" data-acao="fat-fila" data-id="${esc(t.id)}" title="Cria uma peça na fila já com este fatiado, para imprimir pela Fila ou pela Próxima impressão">${ICONE.fila}Pôr na fila</button>` : ''}
+        ${t.status === 'concluido' && t.arquivo && podeImprimirKX() ? botaoIcone('kx-imprimir', 'impressoes', 'Imprimir na Kobra X', `${dadosCaminho(t.arquivo)} data-id="${esc(pid || '')}"`) : ''}
         ${t.status === 'concluido' ? botaoIcone('fat-orca', 'ver', `Ver as camadas no ${nomeFatiador()}`, dadosCaminho(t.arquivo)) : ''}
         ${t.pasta ? botaoIcone('pasta', 'pasta', 'Mostrar na pasta (arquivo e log)', dadosCaminho(t.arquivo || t.pasta)) : ''}
       </div>
@@ -206,7 +208,8 @@ function telaFatiador() {
       <div style="min-width:0"><div class="nome-item" title="${esc(x.arquivo)}">${esc(nomeArquivo(x.arquivo))}</div><div class="linha-2">${esc(x.quando)}${x.peca ? ' · ' + esc(x.peca) : ''}</div></div>
       <div class="linha-2">${x.peca ? esc((acharFila(x.peca) || {})['Peça'] || '') : 'sem peça ligada'}</div>
       <div class="acoes">
-        ${podeImprimirKX() ? botaoIcone('kx-imprimir', 'impressoes', 'Imprimir na Kobra X', `${dadosCaminho(x.arquivo)} data-id="${esc(x.peca || '')}"`) : ''}
+        ${!x.peca && !pecaDoFatiado(x.arquivo) ? `<button class="botao pequeno primario" data-acao="fat-fila" ${dadosCaminho(x.arquivo)} title="Cria uma peça na fila já com este fatiado">${ICONE.fila}Pôr na fila</button>` : ''}
+        ${podeImprimirKX() ? botaoIcone('kx-imprimir', 'impressoes', 'Imprimir na Kobra X', `${dadosCaminho(x.arquivo)} data-id="${esc(x.peca || pecaDoFatiado(x.arquivo) || '')}"`) : ''}
         ${botaoIcone('fat-orca', 'ver', `Ver as camadas no ${nomeFatiador()}`, dadosCaminho(x.arquivo))}
         ${botaoIcone('pasta', 'pasta', 'Mostrar na pasta (arquivo e log)', dadosCaminho(x.arquivo))}</div></div>`).join('');
   return `
@@ -241,6 +244,30 @@ async function fatiarAgora() {
   FAT.iniciando = false;
   render();
   mostrarAndamento(trabalhoAtivo());
+}
+
+// princ-v25: fatiado sem peça na fila (ex.: arquivo baixado, fatiado pelo Selecta) vira peça nova pronta para imprimir
+function pecaDoFatiado(arq) {
+  if (!arq) return '';
+  const r = fila().find((x) => String(x.Fatiado || '').includes('`' + arq + '`') || String(x['Observações'] || '').includes('`' + arq + '`'));
+  return r ? r.ID : '';
+}
+function porNaFilaDoFatiamento(jid, caminho) {
+  const st = FAT.estado || {};
+  const t = jid ? (st.trabalhos || []).find((x) => x.id === jid) : null;
+  const fatiado = t ? t.arquivo : caminho;
+  if (!fatiado) return aviso('Não achei o arquivo fatiado.', true);
+  const existente = pecaDoFatiado(fatiado);
+  if (existente) return aviso(`Esse fatiado já está na fila como ${existente}.`);
+  const fonte = (t && t.caminho) || '';
+  const base = nomeArquivo(fonte || fatiado).replace(/(\.gcode)?\.(3mf|stl|step|stp|obj)$/i, '').replace(/\.gcode$/i, '');
+  const peca = base.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase());
+  const cores = t ? [...new Set(partesDoFatiamento(t, null).map((p) => p.cor).filter((c) => c && c !== 'total' && !/^filamento /.test(c)))] : [];
+  const obs = t ? `Fatiado no Selecta 3D (${t.tempo}, ${fmtNum(t.gramas_total, 1)} g).` : '';
+  abrirFormulario('fila', null, null, {
+    'Peça': peca, 'Arquivo (caminho relativo)': fonte || fatiado, Fatiado: fatiado,
+    'Filamento/cor': cores.join(' + '), Status: 'fatiado', 'Observações': obs,
+  });
 }
 
 function estimarDoFatiamento(jid) {
