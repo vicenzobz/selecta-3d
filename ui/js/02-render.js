@@ -102,7 +102,7 @@ const botaoIcone = (acao, icone, titulo, dados = '', desligado = false) =>
   `<button class="icone" data-acao="${acao}" ${dados} title="${esc(titulo)}" aria-label="${esc(titulo)}" ${desligado ? 'disabled' : ''}>${ICONE[icone]}</button>`;
 const dadosCaminho = (c) => `data-caminho="${esc(c)}"`;
 const eh3D = (c) => /\.(stl|3mf)$/i.test(c || '');
-const VERSAO_MINI = 'v2'; // a mesma de visualizador.js e dados.py
+const VERSAO_MINI = 'v3'; // a mesma de visualizador.js e dados.py
 const chaveMini = (a) => `${VERSAO_MINI}|${a.caminho}|${a.modificado}|${a.tamanho}`;
 const arquivoDe = (caminho) => (E.arquivos || []).find((a) => a.caminho === caminho);
 // miniatura de um arquivo 3D (grade, lista de arquivos e fila); clicar abre em 3D

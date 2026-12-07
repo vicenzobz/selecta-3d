@@ -7,8 +7,7 @@ import { unzipSync, strFromU8 } from 'three/addons/libs/fflate.module.js';
 
 const MESA = 260;
 const COR_MODELO = 0x4fdca0;
-const PALETA = [0x4fdca0, 0xe2f3eb, 0x5fb3d6, 0xf2c200, 0xcf1b7b, 0xee7a1c];
-export const VERSAO_MINIATURA = 'v2'; // muda quando o desenho das miniaturas muda (as antigas são refeitas)
+export const VERSAO_MINIATURA = 'v3'; // v3 (princ-v26): cores reais do 3MF. Muda quando o desenho das miniaturas muda (as antigas são refeitas)
 
 async function baixar(url) {
   const resp = await fetch(url);
@@ -30,7 +29,12 @@ function realcarCor(cor) {
 // O Bambu Studio, o OrcaSlicer e o Anycubic Slicer salvam o 3MF com a extensão "production":
 // o 3dmodel.model só tem componentes que apontam para 3D/Objects/*.model (p:path). O ThreeMFLoader
 // do three.js não segue esses caminhos e quebra ("reading 'mesh'"); este leitor segue.
-const ATRIB = (tag, nome) => { const m = tag.match(new RegExp('(?:^|\\s)' + nome + '="([^"]*)"')); return m ? m[1] : null; };
+const RE_ATRIB = {};
+const ATRIB = (tag, nome) => {
+  const re = (RE_ATRIB[nome] ??= new RegExp('(?:^|\\s)' + nome + '="([^"]*)"'));
+  const m = tag.match(re);
+  return m ? m[1] : null;
+};
 
 function matriz3mf(texto) {
   const m = new THREE.Matrix4();
@@ -42,14 +46,83 @@ function matriz3mf(texto) {
   return m;
 }
 
+// pincel de cores (paint_color): código em hexadecimal lido do fim para o começo. Cada dígito: 2 bits de quantas
+// divisões o triângulo tem e 2 bits do filamento (3 = o próximo dígito + 3). Sem divisão, o triângulo é de um
+// filamento só; dividido, fica com o filamento da primeira parte pintada (basta para a prévia).
+function filamentoPintado(codigo) {
+  const n = codigo.split('').reverse().map((c) => parseInt(c, 16));
+  for (let i = 0; i < n.length; i++) {
+    if (Number.isNaN(n[i])) return 0;
+    if ((n[i] & 3) !== 0) continue; // dividido: os filhos vêm depois
+    let estado = n[i] >> 2;
+    if (estado === 3) estado = (n[i + 1] || 0) + 3;
+    if (estado) return estado;
+  }
+  return 0;
+}
+
+// cores dos filamentos e filamento de cada objeto/parte, como o Bambu Studio, o OrcaSlicer, o Reggae Slicer e
+// o Anycubic Slicer gravam (Metadata/project_settings.config e Metadata/model_settings.config)
+function lerCoresDoProjeto(arquivos) {
+  const cores = [];
+  const proj = arquivos['/Metadata/project_settings.config'];
+  if (proj) {
+    try {
+      const j = JSON.parse(proj);
+      for (const c of j.filament_colour || []) cores.push(String(c || ''));
+    } catch {
+      const m = proj.match(/"filament_colour"\s*:\s*\[([^\]]*)\]/);
+      if (m) for (const c of m[1].matchAll(/"([^"]*)"/g)) cores.push(c[1]);
+    }
+  }
+  const objetos = {};
+  const conf = arquivos['/Metadata/model_settings.config'] || '';
+  const ro = /<object\b([^>]*)>([\s\S]*?)<\/object>/g;
+  let o;
+  while ((o = ro.exec(conf))) {
+    const corpo = o[2];
+    const antesPartes = corpo.split(/<part\b/)[0];
+    const ext = (txt) => { const m = txt.match(/key="extruder"\s+value="(\d+)"/); return m ? +m[1] : 0; };
+    const partes = {};
+    for (const p of corpo.matchAll(/<part\b([^>]*)>([\s\S]*?)<\/part>/g)) partes[ATRIB(p[1], 'id')] = ext(p[2]);
+    objetos[ATRIB(o[1], 'id')] = { ext: ext(antesPartes), partes };
+  }
+  return { cores, objetos };
+}
+
+function corDoFilamento(cores, n) {
+  const c = cores[(n || 1) - 1] || '';
+  const m = c.match(/^#?([0-9a-f]{6})/i);
+  return m ? new THREE.Color('#' + m[1]) : null;
+}
+
+// cores próprias do 3MF (materiais base e grupos de cor): id do recurso -> lista de cores
+function lerMateriais(xml) {
+  const mat = {};
+  for (const b of xml.matchAll(/<(?:\w+:)?(basematerials|colorgroup)\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?\1>/g)) {
+    const lista = [];
+    for (const c of b[3].matchAll(/<(?:\w+:)?(?:base|color)\b([^>]*?)\/?>/g)) {
+      const hex = (ATRIB(c[1], 'displaycolor') || ATRIB(c[1], 'color') || '').match(/^#?([0-9a-f]{6})/i);
+      lista.push(hex ? new THREE.Color('#' + hex[1]) : null);
+    }
+    mat[ATRIB(b[2], 'id')] = lista;
+  }
+  return mat;
+}
+
+const RE_VERTICES = /\bv1="(\d+)"[^>]*?\bv2="(\d+)"[^>]*?\bv3="(\d+)"/;
+
 function lerObjetos(xml) {
   const objetos = {};
+  const materiais = lerMateriais(xml);
+  const corMat = (pid, i) => (pid !== null && materiais[pid] && materiais[pid][+(i || 0)]) || null;
   const re = /<object\b([^>]*)>([\s\S]*?)<\/object>/g;
   let o;
   while ((o = re.exec(xml))) {
     const id = ATRIB(o[1], 'id');
     const corpo = o[2];
-    const obj = { mesh: null, componentes: [] };
+    const pidObj = ATRIB(o[1], 'pid');
+    const obj = { mesh: null, componentes: [], cor: corMat(pidObj, ATRIB(o[1], 'pindex')) };
     const iv = corpo.indexOf('<vertices'), it = corpo.indexOf('<triangles');
     if (iv >= 0 && it >= 0) {
       const pos = [];
@@ -59,11 +132,29 @@ function lerObjetos(xml) {
       let v;
       while ((v = rv.exec(corpo)) && v.index < fimV) pos.push(+v[1], +v[2], +v[3]);
       const idx = [];
-      const rt = /<triangle\b[^>]*?\bv1="(\d+)"[^>]*?\bv2="(\d+)"[^>]*?\bv3="(\d+)"/g;
+      const pintura = []; // filamento pintado em cada triângulo (pincel de cores do Bambu/Orca), 0 = o da parte
+      const corTri = []; // cor própria do triângulo no 3MF (pid/p1), null = a do objeto
+      let pintado = false, comCorTri = false;
+      const rt = /<triangle\b([^>]*?)\/?>/g;
       rt.lastIndex = it;
       let t;
-      while ((t = rt.exec(corpo))) idx.push(+t[1], +t[2], +t[3]);
-      obj.mesh = { pos, idx };
+      while ((t = rt.exec(corpo))) {
+        const a = t[1];
+        const vv = RE_VERTICES.exec(a);
+        if (!vv) continue;
+        idx.push(+vv[1], +vv[2], +vv[3]);
+        // só lê cor/pintura quando o triângulo tem mais atributos (o comum é ter só v1 v2 v3)
+        const extra = a.length > vv[0].length + 2;
+        const pc = extra ? ATRIB(a, 'paint_color') || ATRIB(a, 'slic3rpe:mmu_segmentation') : null;
+        const f = pc ? filamentoPintado(pc) : 0;
+        if (f) pintado = true;
+        pintura.push(f);
+        const p1 = extra ? ATRIB(a, 'p1') : null;
+        const ct = p1 !== null ? corMat(ATRIB(a, 'pid') ?? pidObj, p1) : null;
+        if (ct) comCorTri = true;
+        corTri.push(ct);
+      }
+      obj.mesh = { pos, idx, pintura: pintado ? pintura : null, corTri: comCorTri ? corTri : null };
     }
     const rc = /<component\b([^>]*?)\/?>/g;
     let c;
@@ -76,7 +167,8 @@ function lerObjetos(xml) {
 }
 
 function ler3mfComPartes(dados) {
-  const zip = unzipSync(new Uint8Array(dados), { filter: (f) => /\.model$/i.test(f.name) || /_rels\/\.rels$/i.test(f.name) });
+  const zip = unzipSync(new Uint8Array(dados), { filter: (f) => /\.model$/i.test(f.name) || /_rels\/\.rels$/i.test(f.name)
+    || /^\/?Metadata\/(project|model)_settings\.config$/i.test(f.name) });
   const arquivos = {};
   for (const nome of Object.keys(zip)) arquivos['/' + nome.replace(/^\/+/, '')] = strFromU8(zip[nome]);
   let raiz = '/3D/3dmodel.model';
@@ -84,27 +176,56 @@ function ler3mfComPartes(dados) {
   if (rels) { const m = rels.match(/Target="([^"]+\.model)"/i); if (m) raiz = '/' + m[1].replace(/^\/+/, ''); }
   if (!arquivos[raiz]) raiz = Object.keys(arquivos).find((n) => /\.model$/i.test(n));
   if (!raiz) throw new Error('o 3MF não tem modelo dentro');
+  const { cores, objetos: config } = lerCoresDoProjeto(arquivos);
   const cache = {};
   const objetosDe = (arq) => (cache[arq] ??= lerObjetos(arquivos[arq] || ''));
 
   const grupo = new THREE.Group();
   let partes = 0;
-  const montar = (arq, id, matriz, nivel) => {
+  // filamento: o da parte (model_settings), senão o do objeto, senão o 1
+  const montar = (arq, id, matriz, nivel, cfg, filamento) => {
     if (nivel > 16) return;
     const obj = objetosDe(arq)[id];
     if (!obj) return;
+    if (nivel === 0) { cfg = config[id] || null; filamento = (cfg && cfg.ext) || 1; }
     if (obj.mesh && obj.mesh.idx.length) {
       const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(obj.mesh.pos, 3));
-      g.setIndex(obj.mesh.idx);
-      g.applyMatrix4(matriz);
-      g.computeVertexNormals();
-      grupo.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff })));
+      const base = corDoFilamento(cores, filamento) || obj.cor;
+      if ((obj.mesh.pintura && cores.length) || obj.mesh.corTri) {
+        // triângulos pintados com outro filamento: cada triângulo com a sua cor (vértices separados)
+        const pos = obj.mesh.pos, idx = obj.mesh.idx, pint = cores.length && obj.mesh.pintura, ctri = obj.mesh.corTri;
+        const p = new Float32Array(idx.length * 3), cor = new Float32Array(idx.length * 3);
+        const cache = {};
+        const corDe = (f) => (cache[f] ??= (f ? corDoFilamento(cores, f) : base) || new THREE.Color(COR_MODELO));
+        for (let k = 0; k < idx.length; k++) {
+          const v = idx[k] * 3;
+          p[k * 3] = pos[v]; p[k * 3 + 1] = pos[v + 1]; p[k * 3 + 2] = pos[v + 2];
+          const tri = (k / 3) | 0;
+          const c = (pint && pint[tri] ? corDe(pint[tri]) : ctri && ctri[tri]) || corDe(0);
+          cor[k * 3] = c.r; cor[k * 3 + 1] = c.g; cor[k * 3 + 2] = c.b;
+        }
+        g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(cor, 3));
+        g.applyMatrix4(matriz);
+        g.computeVertexNormals();
+        const malha = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true }));
+        malha.userData.corReal = true;
+        grupo.add(malha);
+      } else {
+        g.setAttribute('position', new THREE.Float32BufferAttribute(obj.mesh.pos, 3));
+        g.setIndex(obj.mesh.idx);
+        g.applyMatrix4(matriz);
+        g.computeVertexNormals();
+        const malha = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: base || 0xffffff }));
+        malha.userData.corReal = !!base;
+        grupo.add(malha);
+      }
       partes++;
     }
     for (const c of obj.componentes) {
       const destino = c.caminho ? '/' + c.caminho.replace(/^\/+/, '') : arq;
-      montar(destino, c.id, matriz.clone().multiply(c.m), nivel + 1);
+      const fil = nivel === 0 && cfg && cfg.partes[c.id] ? cfg.partes[c.id] : filamento;
+      montar(destino, c.id, matriz.clone().multiply(c.m), nivel + 1, cfg, fil);
     }
   };
   const xmlRaiz = arquivos[raiz];
@@ -125,9 +246,15 @@ function ler3mf(dados) {
   // (o do three.js leria tudo, que pode ter dezenas de MB, só para quebrar no fim)
   let comPartes = false;
   try {
-    const so = unzipSync(new Uint8Array(dados), { filter: (f) => /^\/?3D\/3dmodel\.model$/i.test(f.name) });
-    const nome = Object.keys(so)[0];
-    comPartes = !!nome && /p:path=/.test(strFromU8(so[nome]));
+    const so = unzipSync(new Uint8Array(dados), { filter: (f) => /^\/?3D\/3dmodel\.model$/i.test(f.name)
+      || /^\/?Metadata\/project_settings\.config$/i.test(f.name) });
+    const nome = Object.keys(so).find((n) => /3dmodel\.model$/i.test(n));
+    const proj = Object.keys(so).find((n) => /project_settings/i.test(n));
+    // o leitor próprio também quando há cores: as dos filamentos que o fatiador grava (o do three.js não as conhece)
+    // e as dos materiais do 3MF (o do three.js ignora a cor dada ao objeto inteiro)
+    const raiz = nome ? strFromU8(so[nome]) : '';
+    comPartes = /p:path=/.test(raiz) || /<(?:\w+:)?(?:basematerials|colorgroup)\b/.test(raiz)
+      || (!!proj && /"filament_colour"/.test(strFromU8(so[proj])));
   } catch (e) { /* deixa o three.js tentar e dar o erro dele */ }
   if (comPartes) return ler3mfComPartes(dados);
   let objeto = null, erro = null;
@@ -156,9 +283,10 @@ function montarModelo(dados, caminho) {
     const semNormais = !g.attributes.normal;
     triangulos += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
-    const semCor = mats.every((m) => !m || !m.color || m.color.getHex() === 0xffffff);
+    const semCor = !o.userData.corReal && mats.every((m) => !m || !m.color || m.color.getHex() === 0xffffff);
     if (semCor && !g.attributes.color) {
-      o.material = new THREE.MeshStandardMaterial({ color: PALETA[partes % PALETA.length], roughness: 0.55, metalness: 0.02,
+      // arquivo sem nenhuma cor (STL, 3MF sem materiais nem filamentos): uma cor só, não cores inventadas
+      o.material = new THREE.MeshStandardMaterial({ color: COR_MODELO, roughness: 0.55, metalness: 0.02,
         flatShading: semNormais, side: THREE.DoubleSide });
     } else {
       for (const m of mats) {

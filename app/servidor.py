@@ -19,7 +19,7 @@ import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .dados import LOJAS, SITES, ErroConflito, ErroDados
+from .dados import LOJAS, SITES, VERSAO_MINIATURA, ErroConflito, ErroDados
 from .proxima import Proxima
 
 log = logging.getLogger("organizador")
@@ -302,9 +302,11 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             self.end_headers()
             self.wfile.write(corpo)
 
-        def _bytes(self, tipo, corpo):
+        def _bytes(self, tipo, corpo, cabecalhos=None):
             self.send_response(200)
             self.send_header("Content-Type", tipo)
+            for k, v in (cabecalhos or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Length", str(len(corpo)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -448,7 +450,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
                 return self._json(400, {"erro": str(e)})
             if not png:
                 return self._json(404, {"erro": "sem miniatura embutida"})
-            self._bytes("image/png", png)
+            # a tela só guarda no aparelho miniatura da versão dela (princ-v26: as antigas, sem as cores reais, são refeitas)
+            self._bytes("image/png", png, {"X-Miniatura-Versao": VERSAO_MINIATURA})
 
         def _imagem(self, rel):
             tipos = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",

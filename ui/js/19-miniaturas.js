@@ -45,10 +45,14 @@ function observarMiniaturas() {
 // do PC, desenhada agora e guardada no PC (o celular passa a ver também)
 async function obterMiniatura(caminho, chave, tamanho, gerar = true) {
   let img = E.miniaturas.get(chave) || await lerMiniCache(chave);
+  let antiga = null; // miniatura do PC de uma versão anterior do desenho (programa ainda não reaberto)
   if (!img) {
     try {
       const r = await fetch(`/api/miniatura?caminho=${encodeURIComponent(caminho)}`, { headers: { 'X-Token': TOKEN } });
-      if (r.ok) img = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); r.blob().then((b) => fr.readAsDataURL(b)); });
+      if (r.ok) {
+        const lida = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); r.blob().then((b) => fr.readAsDataURL(b)); });
+        if (r.headers.get('X-Miniatura-Versao') === VERSAO_MINI) img = lida; else antiga = lida;
+      }
     } catch { /* sem o PC */ }
   }
   if (!img && gerar && !E.dados.remoto && tamanho < 40 * 1024 * 1024) {
@@ -58,6 +62,7 @@ async function obterMiniatura(caminho, chave, tamanho, gerar = true) {
       api('/api/miniatura/guardar', { caminho, dados: img }).catch(() => { /* fica só neste aparelho */ });
     } catch { /* arquivo que o three.js não lê */ }
   }
+  if (!img && antiga) return antiga; // mostra, mas não guarda no aparelho: depois de reabrir o programa, vem a nova
   if (img) {
     E.miniaturas.set(chave, img);
     gravarMiniCache(chave, img);

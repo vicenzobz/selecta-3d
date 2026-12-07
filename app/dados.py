@@ -249,7 +249,7 @@ COL_QTD = {"Filamentos": "Restante (g)", "Insumos e peças": "Quantidade"}
 
 EXT_3D = {".stl", ".3mf", ".step", ".stp", ".obj", ".scad", ".f3d", ".gcode", ".bgcode", ".ply", ".amf"}
 EXT_COM_PREVIA = {".stl", ".3mf"}  # os que o programa sabe desenhar
-VERSAO_MINIATURA = "v2"  # a mesma de ui/visualizador.js: miniaturas de versões antigas são refeitas
+VERSAO_MINIATURA = "v3"  # a mesma de ui/visualizador.js: miniaturas de versões antigas são refeitas
 PASTAS_IGNORADAS = {".claude", ".codex", PASTA_PROGRAMAS, "SELECTA-3D", "ORGANIZADOR", "REGGAE-SLICER", "__pycache__", ".git", "node_modules"}
 
 QUEM = "usuário"
