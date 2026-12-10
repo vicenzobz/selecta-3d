@@ -314,6 +314,23 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             self.end_headers()
             self.wfile.write(corpo)
 
+        def _recusar(self, codigo, erro):
+            """Recusa um POST antes de ler o pedido. princ-v28: lê (e joga fora) o corpo primeiro; no Windows, fechar
+            a conexão com o corpo ainda por ler derrubava a resposta, e o celular via "conexão anulada" em vez do 403
+            (o teste do Wi-Fi de casa falhava às vezes por isso)."""
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if 0 < n <= 4 * 1024 * 1024:
+                try:
+                    self.rfile.read(n)
+                except OSError:
+                    pass
+            elif n:
+                self.close_connection = True
+            return self._json(codigo, {"erro": erro})
+
         def _rede_de_casa(self):
             """O pedido veio de um aparelho do Wi-Fi de casa (ou do próprio PC), não do Tailscale nem da internet."""
             if any(k.lower().startswith(("tailscale-", "x-forwarded-", "forwarded")) for k in self.headers.keys()):
@@ -517,13 +534,13 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
                 self.end_headers()
                 return
             if not self._token_ok(consulta):
-                return self._json(403, {"erro": "token inválido"})
+                return self._recusar(403, "token inválido")
             if url.path in rotas_locais and remoto:
-                return self._json(403, {"erro": "essa ação só funciona na janela do PC"})
+                return self._recusar(403, "essa ação só funciona na janela do PC")
             if url.path in rotas_so_neste_pc and self.client_address[0] not in ("127.0.0.1", "::1"):
-                return self._json(403, {"erro": "essa ação só funciona no próprio PC"})
+                return self._recusar(403, "essa ação só funciona no próprio PC")
             if url.path in rotas_rede_de_casa and remoto and not self._rede_de_casa():
-                return self._json(403, {"erro": "imprimir pelo celular só funciona no Wi-Fi de casa, não pelo Tailscale"})
+                return self._recusar(403, "imprimir pelo celular só funciona no Wi-Fi de casa, não pelo Tailscale")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 dados = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
