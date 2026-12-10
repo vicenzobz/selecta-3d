@@ -10,7 +10,7 @@ Programa para Windows que organiza a impressão 3D de quem tem uma **Anycubic Ko
 > Para adaptar o Selecta 3D à sua impressora e à sua rotina de impressão 3D, use um agente de IA como o **[Claude Code](https://claude.com/claude-code)** ou o **[Codex](https://openai.com/codex)**: aponte o agente para este repositório e para a sua pasta de impressão, e peça as mudanças que quiser. É assim que o programa é feito e mantido. Os dados são arquivos `.md` legíveis justamente para que você e o agente possam ler e editar as mesmas tabelas.
 
 > [!WARNING]
-> A parte de imprimir pela rede (KX-Bridge) e a detecção de falhas **ainda não foram testadas com uma impressora de verdade**.
+> Imprimir pela rede (KX-Bridge) é usado todo dia aqui com uma Kobra X desde novembro de 2026 (KX-Bridge v0.9.29, firmware 1.1.5.8). A detecção de falhas pela câmera **ainda é experimental**.
 
 ## Como é
 
@@ -21,9 +21,13 @@ Programa para Windows que organiza a impressão 3D de quem tem uma **Anycubic Ko
 | ![Estoque](apresentacao/tela_estoque.png) | ![Projetos](apresentacao/tela_projetos.png) |
 | **Estoque:** rolos com tara e preço, e a previsão por cor (o que a fila pede × o que sobra). | **Projetos:** peças, arquivos 3D, materiais e compras de cada projeto, com o prazo. |
 
+![Próxima impressão](apresentacao/tela_proxima.png)
+
+**Próxima impressão:** os passos para a próxima peça fatiada, na ordem: esperar a impressão de agora, registrar a que terminou, tirar as peças, limpar a mesa, trocar o filamento dos slots (qual rolo sai e qual entra) e mandar imprimir. Funciona também no celular.
+
 ![Arquivos](apresentacao/tela_arquivos.png)
 
-**Arquivos:** os modelos da pasta com prévia 3D, versão, peça da fila e licença.
+**Arquivos:** os modelos da pasta com prévia 3D nas cores do 3MF, versão, peça da fila e licença.
 
 ![Reggae Slicer](apresentacao/tela_fatiador.png)
 
@@ -62,8 +66,8 @@ Fila, estoque (com previsão de filamento por cor e pesagem na balança), compra
 
 ## Opcional
 
-- **Fatiador ([Reggae Slicer](https://github.com/vicenzobz/reggae-slicer)):** fatia as peças da fila e guarda a estimativa (gramas por cor, tempo, custo), abre os modelos e mostra a fila e o estoque na página inicial dele. A aba **Reggae Slicer** explica como ligá-lo: baixar e extrair em `Documentos\Selecta 3D\PROGRAMAS\REGGAE-SLICER\reggae-slicer`. O Reggae Slicer é um fork do OrcaSlicer 2.5.2, e o OrcaSlicer oficial portátil também funciona (em `…\REGGAE-SLICER\orca-oficial`). Os perfis da Kobra X já vêm com o Selecta 3D.
-- **Imprimir pela rede e acompanhar a impressão:** precisa do [KX-Bridge](https://gitea.it-drui.de/viewit/KX-Bridge-Release) instalado (projeto da comunidade, GPL-3.0). Sem ele, o cartão da Kobra X fica sem conexão e o resto funciona.
+- **Fatiador ([Reggae Slicer](https://github.com/vicenzobz/reggae-slicer)):** fatia as peças da fila e guarda a estimativa (gramas por cor, tempo, custo), abre os modelos e mostra a fila e o estoque na página inicial dele. A aba **Reggae Slicer** explica como ligá-lo: baixar e extrair em `Documentos\Selecta 3D\PROGRAMAS\REGGAE-SLICER\reggae-slicer`. O Reggae Slicer é um fork do OrcaSlicer 2.5.3, e o OrcaSlicer oficial portátil também funciona (em `…\REGGAE-SLICER\orca-oficial`). Os perfis da Kobra X já vêm com o Selecta 3D. Um fatiado que não é de nenhuma peça (um arquivo baixado, por exemplo) entra na fila pelo botão **Pôr na fila**.
+- **Imprimir pela rede e acompanhar a impressão:** precisa do [KX-Bridge](https://gitea.it-drui.de/viewit/KX-Bridge-Release) instalado (projeto da comunidade, GPL-3.0). Ao mandar imprimir, o Selecta confere o material, deixa escolher o slot e reordena os filamentos conforme os rolos que estão em cada slot, sem fatiar de novo. A peça passa sozinha para "imprimindo" e, no fim, o registro já vem com o tempo e as gramas do fatiado. Sem o KX-Bridge, o cartão da Kobra X fica sem conexão e o resto funciona.
 - **Celular:** botão Celular no menu (mesma rede Wi-Fi; fora de casa, com Tailscale).
 - **Extensão do navegador** (pasta `extensao` do zip): salva a página aberta como referência, projeto ou compra. Instruções em `extensao/LEIA-ME.md`.
 - **Avisos pelo Telegram:** configuráveis dentro do programa.
@@ -73,6 +77,8 @@ Fila, estoque (com previsão de filamento por cor e pesagem na balança), compra
 
 Python 3.11 e `python -m pip install pywebview pystray pillow`; depois `python selecta3d.pyw` (`--raiz PASTA` escolhe a pasta de dados). Para gerar o zip: `empacotar\empacotar.ps1`. Cada etiqueta `v*` enviada ao GitHub gera o zip em Releases pelo GitHub Actions. As imagens deste README saem de `apresentacao/gerar_capturas.py` (Playwright).
 
+`selecta.py` é um comando local para um agente de IA (como o Claude Code) usar o Selecta 3D aberto no mesmo PC pelo mesmo caminho da tela: `estado`, `proxima`, `imprimir` (só com `--confirmo`), `trocar` (o rolo que entrou num slot), `pendentes` e `registrar`. Exemplos no começo do arquivo.
+
 O fatiador que conversa com o Selecta 3D é o [Reggae Slicer](https://github.com/vicenzobz/reggae-slicer), um fork do OrcaSlicer (também sem suporte); o OrcaSlicer oficial funciona.
 
 ## Licença
@@ -81,6 +87,6 @@ MIT (arquivo `LICENSE`).
 
 ## Licenças de terceiros
 
-Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2, com a herança resolvida, sob a AGPL-3.0 (texto em `perfis-kobra-x/LICENSE-AGPL-3.0.txt`). three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
+Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2 (iguais na 2.5.3), com a herança resolvida, sob a AGPL-3.0 (texto em `perfis-kobra-x/LICENSE-AGPL-3.0.txt`). three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
 
 O `Selecta3D.exe` leva junto o Python e as bibliotecas pywebview, pystray, Pillow e pythonnet, cada uma com a sua licença. O zip traz o texto de cada uma na pasta `licencas/`, gerada por `empacotar/licencas.py`.

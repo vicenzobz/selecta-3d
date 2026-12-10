@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 PROGRAMA = os.path.dirname(AQUI)
@@ -48,6 +49,25 @@ def modelos(raiz):
     trimesh.creation.capsule(height=40, radius=8).export(os.path.join(raiz, pastas["organizadores"], "divisoria_v01.stl"))
 
 
+def fatiado_demo(raiz):
+    """.gcode.3mf de mentira para a F02, só com o que a aba Próxima impressão lê (filamentos, gramas, previsão e
+    trocas de cor). Devolve o caminho relativo para a coluna Fatiado."""
+    rel = f"PROGRAMAS/REGGAE-SLICER/saidas/{dia(-1)}_bandeja_80x50_v01/bandeja_80x50_v01.gcode.3mf"
+    arq = os.path.join(raiz, *rel.split("/"))
+    os.makedirs(os.path.dirname(arq), exist_ok=True)
+    fios = [(1, "#1D1D1F", "PLA Genérico preto", 96.0), (2, "#F2C12E", "PLA Genérico amarelo", 22.0)]
+    info = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <plate>\n    <metadata key="index" value="1"/>\n'
+            '    <metadata key="prediction" value="15000"/>\n'
+            + "".join(f'    <filament id="{n}" type="PLA" color="{h}" used_g="{g}"/>\n' for n, h, _, g in fios)
+            + "  </plate>\n</config>\n")
+    with zipfile.ZipFile(arq, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Metadata/slice_info.config", info)
+        z.writestr("Metadata/selecta_filamentos.json", json.dumps(
+            {"filamentos": [{"id": n, "hex": h, "nome": nome} for n, h, nome, _ in fios]}, ensure_ascii=False))
+        z.writestr("Metadata/plate_1.gcode", "T0\n" + "T1\nT0\n" * 6)
+    return rel
+
+
 def dados_demo(raiz):
     r = Repositorio(raiz)
     r.garantir_estrutura()
@@ -56,11 +76,13 @@ def dados_demo(raiz):
              ("PLA", "Genérico", "azul", "#1F5FBF", 1000, 910, 24.0), ("PLA", "Genérico", "vermelho", "#C8281E", 1000, 350, 24.0),
              ("PLA", "Genérico", "amarelo", "#F2C12E", 1000, 1000, 24.0), ("PLA", "Genérico", "verde", "#3E8E3A", 1000, 180, 24.0),
              ("PETG", "Genérico", "laranja", "#EE7A22", 1000, 1000, 30.0), ("PLA", "Genérico", "cinza", "#8A8D91", 1000, 760, 22.0)]
+    slots = {"branco": 1, "preto": 2, "azul": 3, "cinza": 4}  # o amarelo da bandeja fica fora: a aba Próxima pede a troca
     for mat, marca, cor, hexa, peso, resta, preco in rolos:
         r.tabela_adicionar("estoque.md", "Filamentos", {
             "Material": mat, "Marca": marca, "Cor": cor, "Hex": hexa, "Peso (g)": str(peso), "Restante (g)": str(resta),
-            "Tara (g)": "180", "Preço (R$)": f"{preco * 4:.2f}".replace(".", ","), "Local": "caixa com sílica",
-            "Status": "aberto" if resta < peso else "lacrado"})
+            "Tara (g)": "180", "Preço (R$)": f"{preco * 4:.2f}".replace(".", ","),
+            "Local": f"Kobra X, slot {slots[cor]}" if cor in slots else "caixa com sílica",
+            "Status": "na impressora" if cor in slots else ("aberto" if resta < peso else "lacrado")})
     for item, cat, q, un, minimo in [("Cola em bastão", "mesa", "2", "un", "1"), ("Álcool isopropílico", "limpeza", "1", "L", "1"),
                                      ("Bico 0,4 mm", "peça da impressora", "3", "un", "2"), ("Sílica gel", "armazenamento", "400", "g", "200")]:
         r.tabela_adicionar("estoque.md", "Insumos e peças", {"Item": item, "Categoria": cat, "Quantidade": q, "Unidade": un,
@@ -87,7 +109,7 @@ def dados_demo(raiz):
                                ("F04", "azul 61", "2h05"), ("F05", "vermelho 40; branco 25", "2h50")]:
         r.estimativa_salvar(pid, gramas, tempo, "fatiador", "")
     r.fila_atualizar("F01", {"Status": "fatiado"}, {"Status": "pronto para fatiar"})
-    r.fila_atualizar("F02", {"Status": "fatiado"}, {"Status": "pronto para fatiar"})
+    r.fila_atualizar("F02", {"Status": "fatiado", "Fatiado": f"`{fatiado_demo(raiz)}`"}, {"Status": "pronto para fatiar"})
     r.fila_registrar("F01", "concluído", "1h52", [{"id": "R08", "gramas": "39"}], "Saiu limpo.", {"Status": "fatiado"})
     for item, loja, valor, st, chegada in [("Rolo PLA preto 1 kg", "Loja de filamentos", "89,90", "a caminho", dia(3)),
                                            ("Ímãs de neodímio 6 × 2 mm (50)", "Loja de eletrônica", "24,50", "pedido", dia(8)),
@@ -126,7 +148,11 @@ def main():
     base = tempfile.mkdtemp(prefix="selecta-demo-")
     raiz, app = os.path.join(base, "Selecta 3D"), os.path.join(base, "appdata")
     os.makedirs(raiz)
-    os.makedirs(app)
+    os.makedirs(os.path.join(app, "Organizador3D"))
+    # a ponte da demonstração aponta para uma porta fechada: sem isso ela acharia a KX-Bridge de verdade deste PC
+    # (http://127.0.0.1:7125) e as capturas mostrariam a impressora real
+    with open(os.path.join(app, "Organizador3D", "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"ponte_url": f"http://127.0.0.1:{porta_livre()}"}, f)
     dados_demo(raiz)
     porta = porta_livre()
     env = {**os.environ, "LOCALAPPDATA": app, "APPDATA": app, "PYTHONUTF8": "1"}
@@ -144,9 +170,10 @@ def main():
                                 "localStorage.setItem('org3d.semImagemAoAbrir','false');")
             pag.goto(url)
             pag.wait_for_timeout(2500)
-            for tela in ("painel", "fila", "estoque", "projetos", "arquivos", "fatiador"):
+            for tela in ("painel", "proxima", "fila", "estoque", "projetos", "arquivos", "fatiador"):
                 pag.evaluate(f"irPara('{tela}')")
-                pag.wait_for_timeout(2500 if tela in ("arquivos", "fatiador") else 1200)
+                # a Próxima impressão pergunta à ponte antes de desenhar; no Windows a porta fechada demora uns 2 s a recusar
+                pag.wait_for_timeout({"arquivos": 2500, "fatiador": 2500, "proxima": 7000}.get(tela, 1200))
                 # o caminho da pasta temporária (com o nome do usuário do Windows) vira o caminho padrão
                 pag.evaluate("""([r, novo]) => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
                     while (w.nextNode()) if (w.currentNode.nodeValue.includes(r))
