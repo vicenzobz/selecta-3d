@@ -18,7 +18,7 @@
     "0"
   ],
   "hot_plate_temp_initial_layer": [
-    "60"
+    "65"
   ],
   "overhang_fan_threshold": [
     "50%"
@@ -326,6 +326,6 @@
     "60"
   ],
   "textured_plate_temp_initial_layer": [
-    "60"
+    "65"
   ]
 }
