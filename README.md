@@ -87,6 +87,6 @@ MIT (arquivo `LICENSE`).
 
 ## Licenças de terceiros
 
-Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2 (iguais na 2.5.3), com a herança resolvida, sob a AGPL-3.0 (texto em `perfis-kobra-x/LICENSE-AGPL-3.0.txt`). three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
+Perfis da Kobra X em `perfis-kobra-x/`: perfis oficiais do OrcaSlicer 2.5.2 (iguais na 2.5.3), com a herança resolvida e a mesa a 65 °C na 1ª camada nos filamentos PLA (mudanças descritas em `perfis-kobra-x/LEIA-ME.md`), sob a AGPL-3.0 (texto em `perfis-kobra-x/LICENSE-AGPL-3.0.txt`). three.js (MIT), QR Code Generator de Kazuhiko Arase (MIT) e fontes Archivo, Archivo Narrow, Barlow Condensed, Bowlby One, Inter e JetBrains Mono (SIL Open Font License), em `ui/vendor/`.
 
 O `Selecta3D.exe` leva junto o Python e as bibliotecas pywebview, pystray, Pillow e pythonnet, cada uma com a sua licença. O zip traz o texto de cada uma na pasta `licencas/`, gerada por `empacotar/licencas.py`.
