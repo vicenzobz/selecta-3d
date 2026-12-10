@@ -158,9 +158,9 @@ function telaFatiador() {
         ${(st.predefinicoes || []).length ? `<label>Predefinição<select id="fat-pred" data-fat="pred">${st.predefinicoes.map((p) => `<option value="${esc(p.id)}" ${p.id === (f.pred || '') ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select></label>
         <label>Torre de purga<select id="fat-torre" data-fat="torre">
           <option value="" ${!f.torre ? 'selected' : ''}>Como ${modo === 'projeto' ? 'o 3MF' : 'o perfil'}</option>
-          <option value="sim" ${f.torre === 'sim' ? 'selected' : ''}>Com torre (purga na torre; escuro → claro em dobro)</option>
+          <option value="sim" ${f.torre === 'sim' ? 'selected' : ''}>Com torre pequena (a impressora purga na rampa)</option>
           <option value="nao" ${f.torre === 'nao' ? 'selected' : ''}>Sem torre (a impressora purga na rampa)</option></select></label>
-        <div class="inteiro dica">Placa: vãos em todo lugar e purga 1,3 (decisão de 27/11). Com torre, a purga do fatiador só vale com a opção "purga na torre" (29/11). Letra branca pode sair sem torre; letra escura em corpo claro, com torre se couber (28/11).</div>` : ''}
+        <div class="inteiro dica">Com torre, ela sai sempre pequena: quem limpa a cor na troca é a purga da própria Kobra X; o fatiador usa fator de purga 0,3, mesmo que o 3MF traga outro (decisão de 10/12). Para purgar mais, aumente a purga na impressora. Placa sem torre: vãos em todo lugar e purga 1,3 (27/11). Letra branca pode sair sem torre; letra escura em corpo claro, com torre se couber (28/11).</div>` : ''}
         <label class="inteiro">Peça da fila <span class="dica">opcional: para salvar o resultado como estimativa da peça</span>
           <select id="fat-peca" data-fat="peca"><option value="">nenhuma</option>
             ${ativas.map((r) => `<option value="${esc(r.ID)}" ${r.ID === peca ? 'selected' : ''}>${esc(r.ID)} · ${esc(curto(r['Peça'], 60))}${sugeridas.includes(r.ID) ? ' (usa este arquivo)' : ''}</option>`).join('')}</select>

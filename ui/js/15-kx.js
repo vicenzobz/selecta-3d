@@ -695,10 +695,11 @@ async function abrirImprimirKX(r, caminho) {
   const conf = !fios.length && temSlots ? conferirSlots(coresPeca, st.slots) : { ok: [], faltam: [], vazios: [], livres: [] };
   const naoBateAgora = () => (fios.length ? (temSlots ? montarMapa().filter((m) => !m.ok && (m.gramas > 0 || fios.length === 1)).map((m) => `filamento ${m.id} (${m.corF || '?'}) no slot ${m.slotN}`) : []) : conf.faltam);
   const naoBate = naoBateAgora();
-  // purga maior quando uma cor clara entra depois de uma escura (All3DP; decisão de 23/11)
+  // purga maior quando uma cor clara entra depois de uma escura (All3DP; decisão de 23/11). princ-v30: quem purga na
+  // troca é a Kobra X (a purga do fatiador sai comentada no G-code), então o ajuste é na impressora
   const mapa = montarMapa();
   const claras = mapa.filter((m) => /branc|amarel|bege|creme|natural|transparente/i.test(m.corF));
-  const purga = mapa.length > 1 && claras.length ? `<div class="inteiro dica">Cor clara no meio de escuras (${claras.map((m) => esc(m.corF)).join(', ')}): se a cor clara sair manchada, aumente o volume de purga dessa troca no fatiador e fatie de novo.</div>` : '';
+  const purga = mapa.length > 1 && claras.length ? `<div class="inteiro dica">Cor clara no meio de escuras (${claras.map((m) => esc(m.corF)).join(', ')}): se a cor clara sair manchada, aumente a purga na própria Kobra X (é ela que purga na troca de cor; mudar a purga no fatiador não adianta).</div>` : '';
   abrirModal({
     titulo: 'Imprimir na Kobra X',
     sub: `${r ? `${r.ID} · ${r['Peça']} · ` : ''}${nomeArquivo(caminho)}`,

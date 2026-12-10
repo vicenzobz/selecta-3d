@@ -63,10 +63,17 @@ PREDEFINICOES = {
     # F17/F20: mesa de cavaletes com o perfil padrão; letra branca sai sem torre (decisão de 2026-11-28)
     "cavaletes": {"nome": "Mesa de cavaletes (perfil padrão)", "ajustes": {}},
 }
-# com torre: a purga do fatiador só vale na Kobra X com purge_in_prime_tower (decisão de 2026-11-29); sem isso ela sai
-# comentada no G-code e quem purga é o firmware
-AJUSTES_TORRE = {"enable_prime_tower": "1", "purge_in_prime_tower": "1", "prime_tower_brim_width": "3"}
-ESCURO_PARA_CLARO = 2.0  # decisão de 2026-11-28/29: a troca de cor escura para clara purga o dobro (F14: 139 → 278)
+# princ-v30 (2026-12-10, decisão do usuário depois da F72, cuja torre gastou 19,6 g dos 28,5 g): toda mesa com torre
+# sai com a torre pequena, como a do chaveiro de pandeiro (F70). Quem limpa a cor na troca é a purga do firmware da
+# Kobra X, que o usuário regula na impressora: purge_in_prime_tower 0, o padrão do perfil da máquina (a purga do
+# fatiador sai comentada no G-code), e a torre só recebe o volume de preparo. Fator de purga 0,3 mesmo que o 3MF traga
+# outro (o da F72 trazia 1,05 do autor). Substitui a purga dentro da torre (29/11) e a troca escura → clara em dobro
+# (28/11).
+TORRE_PEQUENA = {"purge_in_prime_tower": "0", "flush_multiplier": ["0.3"]}
+# no máximo estes valores (os do perfil da Kobra X, borda 3): uma torre mais estreita, feita de propósito para caber na
+# mesa (a da F16 tinha 14 mm), fica como está
+TORRE_PEQUENA_MAXIMO = {"prime_volume": 30, "prime_tower_width": 30, "prime_tower_brim_width": 3}
+AJUSTES_TORRE = {"enable_prime_tower": "1", **TORRE_PEQUENA}
 # filamento do estoque: "estoque/<nome do perfil>", um dos filamentos que a ponte grava em dados-orca
 PREFIXO_ESTOQUE = "estoque/"
 # chaves do perfil do estoque que não passam para o perfil completo montado para o fatiamento
@@ -85,35 +92,29 @@ ARQ_FILAMENTOS_SELECTA = "Metadata/selecta_filamentos.json"
 RE_HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
-def _luz(hexa):
-    m = re.fullmatch(r"#?([0-9A-Fa-f]{6})", str(hexa or "").strip())
-    if not m:
-        return None
-    r, g, b = (int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4))
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def purga_escuro_para_claro(matriz, cores, fator=ESCURO_PARA_CLARO):
-    """flush_volumes_matrix (n×n, linha = cor que sai, coluna = cor que entra) com a troca de cor escura para cor
-    clara multiplicada por `fator`. Cores sem hex ficam como estão."""
-    n = len(cores)
-    if not isinstance(matriz, list) or n < 2 or len(matriz) != n * n:
-        return matriz
-    nova = list(matriz)
-    for i, de in enumerate(cores):
-        for j, para in enumerate(cores):
-            ld, lp = _luz(de), _luz(para)
-            if i != j and ld is not None and lp is not None and ld < 0.3 and lp > 0.55:
-                try:
-                    nova[i * n + j] = str(int(round(float(matriz[i * n + j]) * fator)))
-                except (TypeError, ValueError):
-                    pass
-    return nova
+def com_torre_pequena(cfg, ajustes=None):
+    """Os ajustes mais a torre pequena (princ-v30), se a torre fica ligada: pelos ajustes ou, sem eles dizerem, pela
+    configuração `cfg` (perfil de processo ou projeto do 3MF). Torre desligada: os ajustes como vieram."""
+    aj, cfg = dict(ajustes or {}), cfg or {}
+    if str(aj.get("enable_prime_tower", cfg.get("enable_prime_tower", "0"))) != "1":
+        return aj
+    aj.update(TORRE_PEQUENA)
+    for chave, maximo in TORRE_PEQUENA_MAXIMO.items():
+        valor = aj.get(chave, cfg.get(chave))
+        if isinstance(valor, list):
+            continue  # formato que esta versão não conhece: fica como está
+        try:
+            passou = float(str(valor).strip()) > maximo
+        except (TypeError, ValueError):
+            passou = True  # sem valor: o do perfil da Kobra X
+        if passou:
+            aj[chave] = str(maximo)
+    return aj
 
 
 def ajustes_da_predefinicao(pred, torre):
-    """Chaves de configuração da predefinição (M4). torre: "sim" liga a torre com a purga dentro dela; "nao" desliga;
-    "" deixa como o perfil ou o projeto."""
+    """Chaves de configuração da predefinição (M4). torre: "sim" liga a torre pequena (a impressora purga, princ-v30);
+    "nao" desliga; "" deixa como o perfil ou o projeto (se ela ficar ligada, também sai pequena)."""
     if pred not in PREDEFINICOES:
         raise ErroDados("predefinição desconhecida")
     if torre not in ("", "sim", "nao"):
@@ -470,7 +471,7 @@ class Fatiador:
 
     def _copiar_projeto(self, origem, destino, ajustes=None):
         """Cópia do 3MF com a correção do `retraction_distances_when_cut` e os ajustes da predefinição (M4);
-        o original não é tocado. Com a torre ligada, a troca de escuro para claro purga o dobro."""
+        o original não é tocado. Com a torre ligada (pelos ajustes ou pelo próprio 3MF), ela sai pequena (princ-v30)."""
         with zipfile.ZipFile(origem) as zin, zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 conteudo = zin.read(item.filename)
@@ -478,28 +479,25 @@ class Fatiador:
                     cfg = json.loads(conteudo.decode("utf-8"))
                     if "retraction_distances_when_cut" in cfg:
                         cfg["retraction_distances_when_cut"] = self._corrigir_corte(cfg["retraction_distances_when_cut"])
-                    if ajustes:
-                        cfg.update(ajustes)
-                        if ajustes.get("purge_in_prime_tower") == "1" and isinstance(cfg.get("filament_colour"), list):
-                            cfg["flush_volumes_matrix"] = purga_escuro_para_claro(cfg.get("flush_volumes_matrix"),
-                                                                                  cfg["filament_colour"])
+                    cfg.update(com_torre_pequena(cfg, ajustes))
                     conteudo = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
                 zout.writestr(item, conteudo)
 
     @staticmethod
     def _processo_com_placa(processo, pasta_tmp, ajustes=None):
         """Cópia do perfil de processo com a placa PEI, se ele não disser outra (sem isso a mesa sai a 35 °C),
-        e os ajustes da predefinição (M4)."""
+        e os ajustes da predefinição (M4). Com a torre ligada (pelos ajustes ou pelo perfil), ela sai pequena (princ-v30)."""
         try:
             with open(processo, encoding="utf-8") as f:
                 cfg = json.load(f)
         except (OSError, ValueError):
             return processo
+        ajustes = com_torre_pequena(cfg, ajustes)
         if cfg.get("curr_bed_type") and cfg["curr_bed_type"] != "Cool Plate" and not ajustes:
             return processo
         if not cfg.get("curr_bed_type") or cfg["curr_bed_type"] == "Cool Plate":
             cfg["curr_bed_type"] = PLACA_PADRAO
-        cfg.update(ajustes or {})
+        cfg.update(ajustes)
         destino = os.path.join(pasta_tmp, "processo_" + os.path.basename(processo))
         with open(destino, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
@@ -756,7 +754,7 @@ class Fatiador:
                                         + (f"; purga {formatar_numero(purga)} g" if purga else "")
                                         + (f"; fatiador {job.get('tempo_fatiador')} + {trocas} trocas × 1,2 min" if trocas else "")
                                         + (f"; predefinição {pred}" if job.get("predefinicao") else "")
-                                        + ({"sim": "; com torre e purga na torre", "nao": "; sem torre"}.get(job.get("torre") or "", ""))
+                                        + ({"sim": "; com torre pequena (a impressora purga)", "nao": "; sem torre"}.get(job.get("torre") or "", ""))
                                         + ".")
             feito = "estimativa salva"
             status = r.get("Status", "")
