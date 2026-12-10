@@ -1016,7 +1016,7 @@ select.status { font-size: 11px; letter-spacing: .05em; padding-left: 10px; }
 .mapa-slots .kx-slot-sel { min-width: 0; padding: 2px 6px; font-size: 12.5px; }
 .mapa-slots .kx-slot .kx-slot-sel { border: 0; background: transparent; color: inherit; }
 
-/* princ-v21 (M1): aba Próxima impressão, os passos da Cami */
+/* princ-v21 (M1): aba Próxima impressão, os passos de quem imprime */
 .proxima { max-width: 980px; }
 .prox-peca { display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-bottom: 14px; background: var(--papel); color: var(--tinta); }
 .prox-peca .linha-2, .prox-peca .texto-cor { color: var(--tinta-2); }

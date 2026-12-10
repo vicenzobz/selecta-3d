@@ -12,7 +12,7 @@ Opções para quem rodar pelo terminal:
                      PROGRAMAS/SELECTA-3D) se lá houver fila-impressao.md; senão a guardada no config.json ("raiz");
                      senão Documentos/Selecta 3D, criada na primeira vez com os arquivos vazios
   --sem-abrir        só sobe o servidor (com --navegador) e mostra o endereço
-  --aba proxima      abre (ou mostra, se já estiver aberto) numa aba: é o atalho "Próxima impressão" da Cami
+  --aba proxima      abre (ou mostra, se já estiver aberto) numa aba: é o atalho "Próxima impressão" de quem imprime
 """
 import argparse
 import json

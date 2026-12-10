@@ -295,7 +295,7 @@ const ICONE = {
 
 const ABAS = [
   { id: 'painel', nome: 'Painel' },
-  { id: 'proxima', nome: 'Próxima impressão', curto: 'Próxima' }, // princ-v21 (M1): os passos da Cami, no lugar das páginas passo_a_passo
+  { id: 'proxima', nome: 'Próxima impressão', curto: 'Próxima' }, // princ-v21 (M1): os passos de quem imprime, no lugar das páginas passo_a_passo
   { id: 'fila', nome: 'Fila' },
   { id: 'impressoes', nome: 'Impressões' },
   { id: 'estoque', nome: 'Estoque' },

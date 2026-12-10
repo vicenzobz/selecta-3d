@@ -261,7 +261,7 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
             "/api/impressora/timelapse": lambda d: kx.configurar_timelapse(d.get("ligado"), d.get("minutos")),
         })
         rotas_locais.add("/api/impressora/timelapse")
-        # princ-v21 (M1): "Próxima impressão" para a Cami e para o comando local das sessões. M5 (usuário, 03/12):
+        # princ-v21 (M1): "Próxima impressão" para quem imprime e para o comando local das sessões. M5 (usuário, 03/12):
         # pelo celular também, mas só na rede de casa (não pelo Tailscale); a conferência de slots é a mesma.
         prox = Proxima(repo, kx)
         rotas_post.update({
@@ -558,7 +558,7 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
                 if ao_mostrar is None:
                     return self._json(404, {"erro": "indisponível"})
                 aba = str(dados.get("aba") or "")
-                aba = aba if re.fullmatch(r"[a-z]{2,20}", aba) else ""  # princ-v21: atalho da Cami abre a aba certa
+                aba = aba if re.fullmatch(r"[a-z]{2,20}", aba) else ""  # princ-v21: o atalho "Próxima impressão" abre a aba certa
                 return self._executar(lambda: (ao_mostrar(aba) if aba else ao_mostrar(), {"ok": True})[1])
             if url.path == "/api/inicializacao":
                 if inicializacao is None:

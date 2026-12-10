@@ -1,6 +1,6 @@
 'use strict';
 // Selecta 3D — interface, parte 23: 23-proxima.js (princ-v21, M1 e M5 da revisão de 2026-12-02).
-// Aba "Próxima impressão": os passos que a Cami seguia nas páginas passo_a_passo/*.html, agora gerados pela fila
+// Aba "Próxima impressão": os passos das antigas páginas passo_a_passo/*.html, agora gerados pela fila
 // (a primeira peça fatiada), pelo fatiado (filamentos e gramas) e pelos rolos que o estoque diz estarem nos slots.
 // O servidor calcula tudo (app/proxima.py); aqui só desenha e manda as ações. No celular, imprimir só no Wi-Fi de casa.
 const PROX = { plano: null, peca: '', arquivo: '', marcados: {}, carregando: false, marca: '', quando: 0, enviando: false, erro: '' };

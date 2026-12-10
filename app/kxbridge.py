@@ -866,7 +866,7 @@ class KXBridge:
     # ------------------------------------------------------------ rolo do estoque em cada slot (A08)
     def rolos_slots(self):
         """{"1": "R07", …}: rolo do estoque em cada slot do ACE. princ-v21 (C7): vale a coluna Local do estoque
-        ("Kobra X, slot 1"), a mesma que as sessões e a Cami atualizam; o config.json fica de reserva."""
+        ("Kobra X, slot 1"), a mesma que as sessões e quem imprime atualizam; o config.json fica de reserva."""
         repo = getattr(self, "repo", None)
         do_estoque = repo.rolos_nos_slots() if repo is not None and hasattr(repo, "rolos_nos_slots") else {}
         if do_estoque:
@@ -1069,7 +1069,7 @@ class KXBridge:
         atual["camada_ini"] = st.get("camada") or 0
 
     def _comecou_fora(self, st):
-        """Impressão que começou por outro caminho (páginas da Cami, sessões, painel da impressora). C1: a peça vem
+        """Impressão que começou por outro caminho (páginas de passo a passo, sessões, painel da impressora). C1: a peça vem
         do nome do G-code comparado com a coluna Fatiado, não da primeira linha "imprimindo"."""
         achadas = pecas_do_gcode(self._fila(), st.get("arquivo"))
         ja = bool(achadas.get("ja_registrada"))

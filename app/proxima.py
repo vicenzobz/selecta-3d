@@ -2,7 +2,7 @@
 
 Um caminho só para mandar imprimir e registrar, usado por três telas:
 
-- a aba "Próxima impressão" da janela do Selecta (a Cami usa no lugar das páginas passo_a_passo/*.html);
+- a aba "Próxima impressão" da janela do Selecta (quem imprime usa no lugar das páginas passo_a_passo/*.html);
 - o app do celular, só na rede de casa (decisão do usuário em 03/12);
 - o comando local das sessões do Claude (`selecta.py imprimir F23`), pela janela do PC.
 
@@ -166,7 +166,7 @@ class Proxima:
 
     @staticmethod
     def _passos(p, escolhida):
-        """Os passos na ordem da Cami. "auto": o Selecta sabe sozinho se está feito; "marcar": ela marca."""
+        """Os passos na ordem de quem imprime. "auto": o Selecta sabe sozinho se está feito; "marcar": a pessoa marca."""
         ocupada, pend = p["ocupada"], p["pendentes"]
         passos = [
             {"id": "esperar", "titulo": "Espere a impressão de agora terminar", "auto": True, "feito": not ocupada},
@@ -193,7 +193,7 @@ class Proxima:
 
     # ------------------------------------------------------------ ações
     def trocar(self, slot, rolo):
-        """A Cami trocou o rolo do slot (botão "Já troquei"): o estoque passa a dizer isso."""
+        """Quem imprime trocou o rolo do slot (botão "Já troquei"): o estoque passa a dizer isso."""
         self.kx.ligar_rolo(slot, rolo)
         return {"ok": True}
 

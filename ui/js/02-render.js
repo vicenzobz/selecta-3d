@@ -50,7 +50,7 @@ function renderMenu() {
   const faltaMat = linhas('materiais').filter((m) => statusMaterial(m).s === 'falta').length;
   const cont = { fila: ativos, estoque: (baixos + faltaCor) || '', compras: caminho || '', projetos: faltaMat || '' };
   // D-e: no celular, barra embaixo com Painel, Próxima, Fila, Estoque, Kobra X e Mais (o resto abre em "Mais");
-  // princ-v21: "Próxima impressão" entrou na barra porque é a aba que a Cami usa no celular
+  // princ-v21: "Próxima impressão" entrou na barra porque é a aba que quem imprime usa no celular
   const NO_CELULAR = new Set(['painel', 'proxima', 'fila', 'estoque']);
   const daVez = (ABAS.find((x) => x.id === E.aba) || {}).dentro || E.aba;
   $('#menu').innerHTML = ABAS.filter((a) => !a.dentro && (a.id !== 'fatiador' || !(E.dados && E.dados.remoto))).map((a) => `
