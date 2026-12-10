@@ -31,7 +31,7 @@ TROCA_MIN = 1.2  # o mesmo do kxbridge (M7)
 
 log = logging.getLogger("organizador")
 
-VERSAO_ORCA = "OrcaSlicer 2.5.2"
+VERSAO_ORCA = "OrcaSlicer 2.5.3"
 EXT_FATIAVEIS = {".stl", ".3mf", ".obj", ".step", ".stp", ".amf"}
 LIMITE_SEGUNDOS = 20 * 60
 # andamento: com --debug 4 o fatiador escreve no log "default_status_callback: percent=N, warning_step=-1, message=..."

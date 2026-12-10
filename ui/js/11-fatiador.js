@@ -19,7 +19,7 @@ const ehFatiavel = (c) => /\.(stl|3mf|obj|step|stp|amf)$/i.test(c || '');
 // está instalado é o OrcaSlicer oficial (o Reggae Slicer é um fork dele e os dois funcionam do mesmo jeito)
 const nomeFatiador = () => 'Reggae Slicer';
 const GITHUB_REGGAE = 'https://github.com/vicenzobz/reggae-slicer';
-const RELEASES_ORCA = 'https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.2';
+const RELEASES_ORCA = 'https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.3';
 
 // sem fatiador na pasta: como ligar o Reggae Slicer (ou o OrcaSlicer) ao Selecta 3D
 function telaIntegrarReggae() {
@@ -43,8 +43,8 @@ function telaIntegrarReggae() {
     </section>
     <section class="cartao fat-orca-nota">
       <h2 class="secao">Funciona com o OrcaSlicer também</h2>
-      <p>O Reggae Slicer é um <b>fork do OrcaSlicer 2.5.2</b>: muda o visual e a ligação com o Selecta 3D, mas fatia igual e abre os mesmos arquivos. Se preferir o OrcaSlicer oficial, baixe a versão <b>portátil</b> (Windows, <code>…_portable.zip</code>) e extraia em:${caminho(pOrca)}</p>
-      <div class="kx-linha"><button class="botao" data-acao="ref-link" data-url="${RELEASES_ORCA}">${ICONE.abrir}OrcaSlicer 2.5.2 no GitHub</button></div>
+      <p>O Reggae Slicer é um <b>fork do OrcaSlicer 2.5.3</b>: muda o visual e a ligação com o Selecta 3D, mas fatia igual e abre os mesmos arquivos. Se preferir o OrcaSlicer oficial, baixe a versão <b>portátil</b> (Windows, <code>…_portable.zip</code>) e extraia em:${caminho(pOrca)}</p>
+      <div class="kx-linha"><button class="botao" data-acao="ref-link" data-url="${RELEASES_ORCA}">${ICONE.abrir}OrcaSlicer 2.5.3 no GitHub</button></div>
       <p class="dica">A aba continua se chamando Reggae Slicer. Projeto pessoal, sem suporte: para adaptar a outra impressora, use um agente de IA como o Claude Code ou o Codex.</p>
     </section>`;
 }
@@ -135,7 +135,7 @@ function telaFatiador() {
   }).join('');
 
   const aviso = !st.disponivel
-    ? `<div class="faixa-aviso">Fatiador não encontrado. Instale o Reggae Slicer em <code>PROGRAMAS/REGGAE-SLICER/reggae-slicer</code> ou extraia o OrcaSlicer 2.5.2 portátil em <code>PROGRAMAS/REGGAE-SLICER/orca-oficial</code>.</div>` : '';
+    ? `<div class="faixa-aviso">Fatiador não encontrado. Instale o Reggae Slicer em <code>PROGRAMAS/REGGAE-SLICER/reggae-slicer</code> ou extraia o OrcaSlicer 2.5.3 portátil em <code>PROGRAMAS/REGGAE-SLICER/orca-oficial</code>.</div>` : '';
   const form = `
     <section class="cartao">
       <h2 class="secao">Fatiar <small>${esc(st.versao)} · perfis oficiais da Kobra X · não envia nada para a impressora</small></h2>
