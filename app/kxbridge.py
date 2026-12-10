@@ -1014,13 +1014,18 @@ class KXBridge:
             mudou = True
         camada = st.get("camada") or 0
         # M6: na F07 manchada de 28/11 não deu para saber se a mesa estava fria. Guarda o alvo e a leitura da 1ª camada.
-        # princ-v28 (revisão de 2026-12-09): a 1ª leitura era a do pré-aquecimento (os registros até 09/12 dizem "mesa
-        # 65 °C (lida 31 °C)"). Agora fica a leitura da mesa mais quente até a camada 2 começar (e o alvo mais alto).
-        if camada <= 1 and not atual.get("camada1_feita") and (st.get("mesa_alvo") or st.get("bico_alvo")):
-            novo, velho = self._temperaturas(st), atual.get("temps_c1")
-            if (not velho or (novo.get("mesa") or 0) >= (velho.get("mesa") or 0) + 2
-                    or (novo.get("mesa_alvo") or 0) > (velho.get("mesa_alvo") or 0)
-                    or (novo.get("bico_alvo") or 0) > (velho.get("bico_alvo") or 0)):
+        # princ-v28 (revisão de 2026-12-09): a leitura guardada era a primeira, ainda no pré-aquecimento (os registros
+        # até 09/12 dizem "mesa 65 °C (lida 31 °C), bico 250 °C": mesa fria e o bico na limpeza do G9111). Agora vale a
+        # primeira leitura com a camada 1 andando; sem ela, a última do pré-aquecimento.
+        velho = atual.get("temps_c1") or {}
+        if (camada <= 1 and not atual.get("camada1_feita") and velho.get("camada") != 1
+                and (st.get("mesa_alvo") or st.get("bico_alvo"))):
+            novo = self._temperaturas(st)
+            if camada == 1:
+                atual["temps_c1"] = {**novo, "camada": 1}
+                mudou = True
+            elif (not velho or abs((novo.get("mesa") or 0) - (velho.get("mesa") or 0)) >= 2
+                  or novo.get("mesa_alvo") != velho.get("mesa_alvo") or novo.get("bico_alvo") != velho.get("bico_alvo")):
                 atual["temps_c1"] = novo
                 mudou = True
         if not atual.get("camada1_feita") and camada >= 2:
