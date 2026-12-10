@@ -265,6 +265,8 @@ def criar_servidor(repo, pasta_ui, host="127.0.0.1", porta=0, token=None, celula
         # pelo celular também, mas só na rede de casa (não pelo Tailscale); a conferência de slots é a mesma.
         prox = Proxima(repo, kx)
         rotas_post.update({
+            # princ-v28: a janela de registro passa pela trava e pela lista de fins da Próxima impressão
+            "/api/fila/registrar": prox.registrar_pela_janela,
             "/api/proxima/plano": lambda d: prox.plano(d.get("peca") or None, d.get("arquivo") or None),
             "/api/proxima/trocar": lambda d: prox.trocar(d.get("slot"), d.get("rolo")),
             "/api/proxima/imprimir": lambda d: prox.imprimir(d.get("peca") or None, d.get("arquivo") or None,

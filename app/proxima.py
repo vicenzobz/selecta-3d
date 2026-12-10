@@ -12,8 +12,11 @@ filamento é calculada (M2): o fatiado não precisa ser refeito quando só muda 
 """
 import logging
 import os
+import re
+import threading
 
-from .dados import ARQ_ESTOQUE, ARQ_FILA, ErroDados, formatar_minutos, formatar_numero
+from .dados import (ARQ_ESTOQUE, ARQ_FILA, ARQ_IMPRESSOES, ErroConflito, ErroDados, formatar_minutos,
+                    formatar_numero, hoje)
 from .kxbridge import (ATIVOS, FILA_FIM, TROCA_MIN, fatiados_da_linha, filamentos_do_arquivo, info_do_fatiado,
                        mapa_automatico)
 
@@ -50,10 +53,20 @@ def _o_que_carregar(l, sem_cor=False):
     return f"{oque} no slot {l['slot']}"
 
 
+def _texto_registro(reg):
+    """"concluído, 3h40, 23,07 g" de uma linha de impressoes.md."""
+    partes = [reg.get("Resultado") or "", reg.get("Tempo real") or "",
+              f"{reg['Gramas']} g" if reg.get("Gramas") else ""]
+    return ", ".join(p for p in partes if p)
+
+
 class Proxima:
     def __init__(self, repo, kx):
         self.repo = repo
         self.kx = kx
+        # princ-v28: um registro de cada vez. Dois toques em "Deu certo", ou o celular e o PC juntos, não registram
+        # o mesmo fim duas vezes: o segundo já encontra o fim fora da lista.
+        self._trava = threading.Lock()
 
     # ------------------------------------------------------------ leitura
     def _fila(self):
@@ -70,6 +83,30 @@ class Proxima:
             return os.path.isfile(self.repo.caminho_seguro(rel))
         except ErroDados:
             return False
+
+    def _registros(self):
+        try:
+            return self.repo._doc(ARQ_IMPRESSOES).tabela("Impressões").registros()
+        except Exception:  # noqa: BLE001
+            return []
+
+    def ja_registrada(self, ev, fila=None, registros=None):
+        """princ-v28 (revisão de 2026-12-09): o fim `ev` parece já ter sido registrado por outro caminho (a janela da
+        fila, outra tela, uma sessão)? Sim quando a peça dele está concluída ou falhou e tem registro em impressoes.md
+        com data do dia do fim ou depois. Devolve esse registro, ou None. A F24 (03/12) e a F64 (07/12) foram
+        registradas de novo pelo botão "Deu certo" porque o fim continuava na lista. Mandar a peça de novo pelo
+        Selecta volta o status para "imprimindo", e uma impressão começada na tela da impressora de uma peça já
+        registrada chega sem peça; nos dois casos o fim novo não cai aqui. Pode errar só quando a mesma peça foi
+        impressa duas vezes e só uma foi registrada: por isso a tela pergunta, em vez de tirar o fim sozinha."""
+        peca, dia = ev.get("peca"), str(ev.get("data") or "")
+        if not peca or ev.get("provavel") or not dia or ev.get("resultado") == "não começou":
+            return None
+        r = next((x for x in (fila if fila is not None else self._fila()) if x.get("ID") == peca), None)
+        if not r or r.get("Status") not in FILA_FIM:
+            return None
+        regs = [x for x in (registros if registros is not None else self._registros())
+                if x.get("Peça") == peca and str(x.get("Data") or "") >= dia and x.get("Resultado") != "anulado"]
+        return regs[-1] if regs else None
 
     def candidatas(self, fila=None):
         """Peças que podem ir para a impressora agora: não terminadas, com fatiado no PC, na ordem da fila."""
@@ -92,6 +129,7 @@ class Proxima:
         ocupada = bool(st.get("online")) and (imp.get("estado") in ATIVOS or bool(st.get("aguardando_inicio")))
         atual = st.get("atual") or {}
         pendentes = [e for e in st.get("eventos") or [] if e.get("resultado") != "não começou"]
+        regs = self._registros() if pendentes else []
         # a peça: a pedida; senão, se a impressora está ocupada, a que ela imprime; senão a primeira "fatiado"
         escolhida = next((c for c in cands if c["id"] == peca), None) if peca else None
         if peca and not escolhida:
@@ -106,10 +144,10 @@ class Proxima:
                 "imprimindo": {"peca": atual.get("peca") or "", "pecas": atual.get("pecas") or [],
                                "gcode": atual.get("gcode") or imp.get("arquivo") or ""} if ocupada else None,
                 "aguardando_inicio": bool(st.get("aguardando_inicio")),
-                "pendentes": [{k: e.get(k) for k in ("chave", "resultado", "peca", "pecas", "provavel", "sugeridas",
-                                                     "gcode", "arquivo", "minutos", "quando", "consumo", "duvida",
-                                                     "progresso", "temps", "foto", "data")} for e in pendentes],
+                "pendentes": [self._pendente(e, fila, regs) for e in pendentes],
                 "slots": st.get("slots") or [], "rolos_slots": st.get("rolos_slots") or {}}
+        # princ-v28: fim que já foi registrado por outro caminho aparece com "Tirar da lista" e não trava o envio
+        bloqueiam = [e for e in base["pendentes"] if not e.get("registrada")]
         if not escolhida:
             na_impressora = set(atual.get("pecas") or [atual.get("peca")]) if ocupada else set()
             outras = [c for c in cands if c["id"] not in na_impressora]
@@ -141,7 +179,7 @@ class Proxima:
             motivo = "A ponte da Kobra X está desligada: ligue no cartão da Kobra X, no Painel."
         elif ocupada:
             motivo = "A Kobra X está ocupada: espere a impressão de agora terminar."
-        elif pendentes:
+        elif bloqueiam:
             motivo = "Registre antes a impressão que terminou (passo 2)."
         elif m["faltam"]:
             motivo = "Não achei no estoque um rolo para " + ", ".join(f"o filamento {f}" for f in m["faltam"]) + "."
@@ -164,10 +202,19 @@ class Proxima:
         base["passos"] = self._passos(base, escolhida)
         return base
 
+    def _pendente(self, e, fila, regs):
+        """O que a tela mostra de um fim pendente; "registrada" quando ele parece já registrado por outro caminho."""
+        d = {k: e.get(k) for k in ("chave", "resultado", "peca", "pecas", "provavel", "sugeridas", "gcode", "arquivo",
+                                   "minutos", "quando", "consumo", "duvida", "progresso", "temps", "foto", "data")}
+        reg = self.ja_registrada(e, fila, regs)
+        if reg:
+            d["registrada"] = {"data": reg.get("Data") or "", "texto": _texto_registro(reg)}
+        return d
+
     @staticmethod
     def _passos(p, escolhida):
         """Os passos na ordem de quem imprime. "auto": o Selecta sabe sozinho se está feito; "marcar": a pessoa marca."""
-        ocupada, pend = p["ocupada"], p["pendentes"]
+        ocupada, pend = p["ocupada"], [e for e in p["pendentes"] if not e.get("registrada")]
         passos = [
             {"id": "esperar", "titulo": "Espere a impressão de agora terminar", "auto": True, "feito": not ocupada},
             {"id": "registrar", "titulo": "Registre a impressão que terminou", "auto": True, "feito": not pend},
@@ -214,11 +261,48 @@ class Proxima:
     def registrar(self, chave=None, peca=None, deu_certo=True, motivo="", nota="", consumo=None, confirmar_peca=False):
         """Registra um fim pendente com o que o próprio fatiado diz (gramas por rolo do slot), na data do fim.
         peca: a peça certa quando o Selecta não sabia ou só achou uma provável (confirmar_peca=True)."""
+        with self._trava:
+            return self._registrar(chave, peca, deu_certo, motivo, nota, consumo, confirmar_peca)
+
+    def registrar_pela_janela(self, d):
+        """A janela "Registrar" (rota /api/fila/registrar), princ-v28. Com `chave` (aberta por um fim da Kobra X):
+        recusa se esse fim já saiu da lista, ou se parece já registrado por outro caminho e a pessoa não marcou "Foi
+        outra impressão" (`repetir`); depois de gravar, tira o fim da lista aqui no servidor (antes era a tela, que
+        ignorava erro). Sem chave (menu da fila): tira da lista o fim mais antigo da peça até a data do registro."""
+        chave = str(d.get("chave") or "")
+        with self._trava:
+            if chave:
+                ev = next((e for e in self.kx.eventos() if (e.get("chave") or e.get("quando")) == chave), None)
+                if ev is None:
+                    raise ErroConflito("esse fim da Kobra X já foi registrado ou tirado da lista em outra tela: "
+                                       "nada foi gravado de novo")
+                reg = None if d.get("repetir") or ev.get("peca") != d.get("id") else self.ja_registrada(ev)
+                if reg:
+                    raise ErroConflito(f"a {ev['peca']} já tem registro em {reg.get('Data')} ({_texto_registro(reg)}): "
+                                       "nada foi gravado de novo. Se ela foi impressa outra vez, marque \"Foi outra "
+                                       "impressão\"; senão, tire esse fim da lista")
+            r = self.repo.fila_registrar(
+                d["id"], d.get("status"), d.get("tempo"), d.get("consumo"), d.get("nota"), d.get("antes"),
+                d.get("motivo_falha", ""), d.get("solucao", ""), bool(d.get("anotar_problema")), d.get("fatiado", ""),
+                d.get("data", ""), d.get("juntas") or ())
+            try:
+                if chave:
+                    self.kx.visto(chave)
+                else:
+                    dia = d["data"] if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", str(d.get("data") or "")) else hoje()
+                    saiu = self.kx.esquecer_fim(d["id"], dia)
+                    if saiu:
+                        log.info("%s registrada pelo menu da fila: o fim %s saiu da lista", d["id"], saiu)
+            except Exception:  # noqa: BLE001  (o registro já está gravado; a lista de fins é só um lembrete)
+                log.exception("registro de %s gravado, mas o fim não saiu da lista", d.get("id"))
+            return r
+
+    def _registrar(self, chave, peca, deu_certo, motivo, nota, consumo, confirmar_peca):
         eventos = self.kx.eventos()
         ev = next((e for e in eventos if chave and (e.get("chave") or e.get("quando")) == chave), None)
         if ev is None:
             if chave:
-                raise ErroDados("esse fim já foi registrado ou dispensado")
+                raise ErroConflito("esse fim já foi registrado ou tirado da lista em outra tela: nada foi descontado de novo")
             ev = next((e for e in eventos if e.get("resultado") != "não começou"), None)
             if ev is None:
                 raise ErroDados("não há impressão terminada para registrar")
@@ -230,6 +314,11 @@ class Proxima:
                             + (f" (o fatiado é da {', '.join(ev['sugeridas'])}, já registrada)" if ev.get("sugeridas") else ""))
         if ev.get("provavel") and not (peca and confirmar_peca):
             raise ErroDados(f"a peça {ev.get('peca')} é só provável (o nome do arquivo apareceu nas observações): confirme")
+        reg = self.ja_registrada(ev) if escolhida == ev.get("peca") else None
+        if reg:
+            raise ErroConflito(f"a {escolhida} já tem registro em {reg.get('Data')} ({_texto_registro(reg)}): nada foi "
+                               "descontado de novo. Se ela foi impressa outra vez, use \"Foi outra impressão\"; senão, "
+                               "tire esse fim da lista")
         # M3: a mesma mesa leva as outras peças junto; outra peça escolhida à mão vai sozinha
         pecas = [escolhida]
         if escolhida == ev.get("peca"):

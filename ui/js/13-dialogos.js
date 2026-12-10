@@ -132,12 +132,16 @@ function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
   const repetido = mesmoDia.length
     ? `A ${esc(r.ID)} já tem registro em ${esc(dia)} (${mesmoDia.map((h) => `${esc(h.Resultado)}, ${esc(h['Tempo real'] || '?')}, ${esc(h.Gramas || '?')} g`).join('; ')}). Registre de novo só se foi outra impressão.`
     : FILA_FIM.has(r.Status) && jaReg.length ? `A ${esc(r.ID)} já está como "${esc(r.Status)}" (último registro em ${esc(jaReg[jaReg.length - 1].Data)}). Registre de novo só se imprimiu outra vez.` : '';
+  // princ-v28 (revisão de 2026-12-09): o aviso não bastava (a F24 foi registrada 3 vezes em 03/12). Com a peça já
+  // concluída ou com falha e registrada, só grava de novo com a caixa marcada.
+  const confirmarRepeticao = FILA_FIM.has(r.Status) && jaReg.length > 0;
   const juntas = (extra.juntas || []).map(acharFila).filter(Boolean);
   abrirModal({
     titulo: `Registrar ${r.ID}`,
     sub: `${r['Peça']} · status atual: ${r.Status}${est ? ` · estimativa: ${est['Gramas por cor']}${est.Tempo ? ', ' + est.Tempo : ''}` : ''}`,
     corpo: `
       ${repetido ? `<div class="faixa-aviso">${repetido}</div>` : ''}
+      ${confirmarRepeticao ? '<label class="marcar-linha"><input type="checkbox" id="reg-repetir"> Foi outra impressão: registrar de novo</label>' : ''}
       ${extra.duvida ? `<div class="faixa-aviso">Confira: ${esc(extra.duvida)}.</div>` : ''}
       <div class="formulario">
         <label class="inteiro">Como foi
@@ -169,14 +173,20 @@ function abrirRegistrar(r, statusInicial = 'concluído', extra = {}) {
         rotulo: 'Registrar', primario: true,
         fn: async () => {
           const status = ($('input[name=final]:checked') || {}).value || 'concluído';
+          const repetir = !!($('#reg-repetir') || {}).checked;
+          if (confirmarRepeticao && !repetir) {
+            aviso(`A ${r.ID} já foi registrada. Marque "Foi outra impressão" se ela foi impressa de novo; senão, cancele.`, true);
+            throw new Error('registro repetido');
+          }
           const consumoLido = $$('#consumo .linha').map((l) => ({ id: $('[data-consumo=rolo]', l).value, gramas: $('[data-consumo=gramas]', l).value.trim() }))
             .filter((c) => c.id && c.gramas);
+          // chave: o fim da Kobra X que abriu esta janela; o Selecta tira esse fim da lista ao gravar (princ-v28)
           await salvar(() => api('/api/fila/registrar', {
             id: r.ID, status, tempo: $('#reg-tempo').value, consumo: consumoLido, nota: $('#reg-nota').value,
             motivo_falha: $('#reg-motivo').value, solucao: $('#reg-solucao').value, anotar_problema: $('#reg-anotar').checked,
             fatiado: extra.fatiado || '', data: ($('#reg-data') || {}).value || '',
             juntas: juntas.length && ($('#reg-juntas') || {}).checked ? juntas.map((j) => j.ID) : [],
-            antes: { Status: r.Status, 'Observações': r['Observações'] },
+            antes: { Status: r.Status, 'Observações': r['Observações'] }, chave: extra.chave || '', repetir,
           }), `${r.ID} registrada como ${status}.`);
           if (extra.aoRegistrar) extra.aoRegistrar();
           // F6; na aba Próxima impressão (princ-v21) a própria tela já mostra a próxima peça

@@ -4,6 +4,7 @@ Todos os dados vivem nos .md da raiz. Cada operação lê o arquivo de novo,
 muda só o necessário e grava; nada fica guardado em memória entre chamadas.
 """
 import base64
+import collections
 import datetime
 import hashlib
 import json
@@ -259,7 +260,9 @@ AUTORES = ("usuário", "programa", "fila", "trabalho", "principal")
 COLUNA_FATIADO = "Fatiado"
 # princ-v21 (C7): o rolo de cada slot do ACE fica na coluna Local do estoque ("Kobra X, slot 3"), não só no config.json
 RE_LOCAL_SLOT = re.compile(r"kobra\s*x\W{0,4}slot\s*([1-8])", re.I)
-GUARDAR_ROLO = "caixas 12 L"
+# princ-v28 (revisão de 2026-12-09): o rolo que sai de um slot vai para o Local mais comum dos rolos abertos fora da
+# impressora (na pasta do autor, "caixas 12 L"); sem nenhum, para este texto. Antes "caixas 12 L" era fixo no código.
+GUARDAR_ROLO = "fora da impressora"
 
 
 def autor_valido(autor):
@@ -1053,15 +1056,26 @@ class Repositorio:
                 saida.setdefault(m.group(1), r["ID"])
         return saida
 
-    def estoque_slot(self, slot, rolo, guardar_em=GUARDAR_ROLO):
+    @staticmethod
+    def _local_de_guardar(tab, col_l, col_s):
+        """Onde guardar o rolo que sai de um slot: o Local mais comum dos rolos abertos fora da impressora."""
+        cont = collections.Counter(linha[col_l].strip() for linha in tab.linhas
+                                   if linha[col_s] == "aberto" and linha[col_l].strip()
+                                   and not RE_LOCAL_SLOT.search(linha[col_l]))
+        return cont.most_common(1)[0][0] if cont else GUARDAR_ROLO
+
+    def estoque_slot(self, slot, rolo, guardar_em=None):
         """O rolo `rolo` entrou no slot `slot` do ACE (rolo "" = o slot ficou vazio). O que estava nesse slot vai
-        para `guardar_em`. Grava Local e Status no estoque, com uma nota curta e datada nas Observações."""
+        para `guardar_em` (sem ele, o Local mais comum dos rolos abertos guardados). Grava Local e Status no
+        estoque, com uma nota curta e datada nas Observações."""
         slot = str(slot)
         rolo = str(rolo or "").strip().upper()
         with TRAVA:
             doc = self._doc(ARQ_ESTOQUE)
             tab = doc.tabela("Filamentos")
             col_l, col_s, col_o = (tab.indice_coluna(c) for c in ("Local", "Status", "Observações"))
+            if guardar_em is None:
+                guardar_em = self._local_de_guardar(tab, col_l, col_s)
             k = -1
             if rolo:
                 k = tab.achar("ID", rolo)

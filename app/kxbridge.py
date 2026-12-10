@@ -755,11 +755,19 @@ class KXBridge:
             raise ErroDados("a ponte não começou: os filamentos dos slots não batem com o arquivo"
                             + (f" ({json.dumps(det, ensure_ascii=False)[:200]})" if det else ""))
         agora = time.time()
-        # M3: as outras peças da fila com o mesmo fatiado saem na mesma mesa
-        achadas = pecas_do_gcode(self._fila(), nome)
-        pecas = ([peca] if peca else []) + [p for p in achadas["pecas"] if p != peca and not achadas.get("ja_registrada")]
-        if not peca and achadas["pecas"] and not achadas["provavel"] and not achadas.get("ja_registrada"):
-            peca = achadas["pecas"][0]
+        # M3: as outras peças da fila com o mesmo fatiado saem na mesma mesa. princ-v28 (revisão de 2026-12-09): pelo
+        # arquivo, não pelo nome do G-code (a F64 usa uma cópia do fatiado da F33, com o mesmo nome), e uma peça só
+        # "provável" (o nome do arquivo citado nas Observações) nunca entra junto
+        fila = self._fila()
+        mesmas = [r.get("ID") for r in fila if r.get("ID") and r.get("Status") not in FILA_FIM
+                  and any(self._mesmo_arquivo(c, caminho) for c in fatiados_da_linha(r))]
+        if not peca:
+            achadas = pecas_do_gcode(fila, nome)
+            if mesmas:
+                peca = mesmas[0]
+            elif achadas["pecas"] and not achadas["provavel"] and not achadas.get("ja_registrada"):
+                peca = achadas["pecas"][0]
+        pecas = ([peca] if peca else []) + [p for p in mesmas if p != peca]
         info = info_do_fatiado(caminho)
         atual = {"peca": peca or "", "pecas": pecas, "arquivo": rel, "gcode": nome, "inicio": agora, "enviado": agora,
                  "visto": False, "chave": self._chave(peca), "mapa": {str(k): v for k, v in mapa.items()} if mapa else None,
@@ -909,6 +917,28 @@ class KXBridge:
         self._guardar_eventos(resto)
         return {"ok": True, "eventos": resto}
 
+    def esquecer_fim(self, peca, dia):
+        """princ-v28: a peça `peca` acabou de ser registrada à mão (menu da fila), com a data `dia`. Tira da lista o fim
+        mais antigo dela que terminou até esse dia: antes ele ficava, travava a próxima impressão e era registrado de
+        novo (F24 três vezes em 03/12, F64 de novo em 07/12). Um só: se ela foi impressa duas vezes, o outro fim fica
+        para o segundo registro. Devolve a chave do fim que saiu, ou ""."""
+        lista = self.eventos()
+        for e in lista:
+            if (peca and e.get("resultado") != "não começou" and str(e.get("data") or "") <= dia
+                    and (e.get("peca") == peca or peca in (e.get("pecas") or []))):
+                chave = e.get("chave") or e.get("quando")
+                self._guardar_eventos([x for x in lista if x is not e])
+                return chave or ""
+        return ""
+
+    def _mesmo_arquivo(self, rel, caminho):
+        """O caminho relativo `rel` (coluna Fatiado) é o arquivo `caminho`?"""
+        try:
+            outro = self.repo.caminho_seguro(rel)
+        except ErroDados:
+            return False
+        return os.path.normcase(os.path.realpath(outro)) == os.path.normcase(os.path.realpath(caminho))
+
     def camada1_visto(self):
         if self.config is not None:
             self.config["impressao_camada1"] = None
@@ -984,9 +1014,15 @@ class KXBridge:
             mudou = True
         camada = st.get("camada") or 0
         # M6: na F07 manchada de 28/11 não deu para saber se a mesa estava fria. Guarda o alvo e a leitura da 1ª camada.
-        if camada <= 1 and (st.get("mesa_alvo") or st.get("bico_alvo")) and not atual.get("temps_c1"):
-            atual["temps_c1"] = self._temperaturas(st)
-            mudou = True
+        # princ-v28 (revisão de 2026-12-09): a 1ª leitura era a do pré-aquecimento (os registros até 09/12 dizem "mesa
+        # 65 °C (lida 31 °C)"). Agora fica a leitura da mesa mais quente até a camada 2 começar (e o alvo mais alto).
+        if camada <= 1 and not atual.get("camada1_feita") and (st.get("mesa_alvo") or st.get("bico_alvo")):
+            novo, velho = self._temperaturas(st), atual.get("temps_c1")
+            if (not velho or (novo.get("mesa") or 0) >= (velho.get("mesa") or 0) + 2
+                    or (novo.get("mesa_alvo") or 0) > (velho.get("mesa_alvo") or 0)
+                    or (novo.get("bico_alvo") or 0) > (velho.get("bico_alvo") or 0)):
+                atual["temps_c1"] = novo
+                mudou = True
         if not atual.get("camada1_feita") and camada >= 2:
             atual["camada1_feita"] = True
             atual["temps_depois"] = self._temperaturas(st)

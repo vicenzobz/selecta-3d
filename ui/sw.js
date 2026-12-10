@@ -2,7 +2,7 @@
 // Sempre tenta o PC primeiro; se o PC não responder, mostra a última cópia guardada
 // (só para consultar). Gravações (POST) não passam por aqui: vão direto ao PC ou, sem o PC,
 // a própria tela guarda e manda depois. A exceção é o "Compartilhar" do Android (POST /compartilhar).
-const CACHE = 'org3d-v10'; // v10: prévia com as cores reais dos filamentos (princ-v26), 2026-12-07
+const CACHE = 'org3d-v11'; // v11: fim já registrado não é registrado de novo (princ-v28), 2026-12-10
 const CACHE_COMPARTILHADO = 'org3d-compartilhado';
 const ESPERA_MS = 6000;
 const CASCA = ['/index.html', '/estilo.css', '/js/01-base.js', '/js/02-render.js', '/js/03-painel.js', '/js/04-fila.js', '/js/05-impressoes.js', '/js/06-estoque.js', '/js/07-compras.js', '/js/08-projetos.js', '/js/09-referencias.js', '/js/10-arquivos.js', '/js/11-fatiador.js', '/js/12-formularios.js', '/js/13-dialogos.js', '/js/14-pesquisa.js', '/js/15-kx.js', '/js/16-abrir-fatiador.js', '/js/17-baixar.js', '/js/18-cores.js', '/js/19-miniaturas.js', '/js/20-modal.js', '/js/21-eventos.js', '/js/22-inicio.js', '/js/23-proxima.js', '/visualizador.js', '/vendor/qrcode/qrcode.js',

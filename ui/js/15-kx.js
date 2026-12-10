@@ -56,8 +56,10 @@ async function atualizarImpressora() {
     if (ev.resultado === 'não começou') notificar('A Kobra X não começou', `${r ? `${r.ID} · ${r['Peça']}` : (ev.gcode || 'arquivo')}: confira a tela da impressora.`);
     else notificar(`Impressão ${ev.resultado}`, `${r ? `${r.ID} · ${r['Peça']}` : (ev.gcode || 'Kobra X')} · ${minutosTexto(ev.minutos)}`);
   }
-  // na aba Próxima impressão o fim aparece nos passos, sem janela por cima
-  if (ev && IMP.avisado !== chaveFim(ev) && !modalAberto() && E.aba !== 'proxima') { IMP.avisado = chaveFim(ev); avisarFimKX(ev); }
+  // na aba Próxima impressão o fim aparece nos passos, sem janela por cima. princ-v28: um fim que já parece registrado
+  // por outro caminho não abre janela sozinho (a cada vez que o programa abria, ele convidava a registrar de novo)
+  const evAbrir = eventosKX().find((x) => !registroDoFim(x));
+  if (evAbrir && IMP.avisado !== chaveFim(evAbrir) && !modalAberto() && E.aba !== 'proxima') { IMP.avisado = chaveFim(evAbrir); avisarFimKX(evAbrir); }
   if (E.aba === 'proxima' && typeof pintarProxima === 'function') pintarProxima();
 }
 setInterval(() => { if (!document.hidden) atualizarImpressora(); }, 5000);
@@ -803,8 +805,33 @@ const fimVisto = (ev) => api('/api/impressora/visto', { chave: chaveFim(ev) }).t
 function eventosKX() { return (IMP.estado && (IMP.estado.eventos || (IMP.estado.evento ? [IMP.estado.evento] : []))) || []; }
 const nomePecas = (ev) => (ev.pecas && ev.pecas.length ? ev.pecas : (ev.peca ? [ev.peca] : [])).map((id) => { const r = acharFila(id); return r ? `${r.ID} · ${r['Peça']}` : id; }).join(' + ');
 
+// princ-v28 (revisão de 2026-12-09): o fim parece já registrado por outro caminho: a peça dele está concluída ou com
+// falha e tem registro com data do dia do fim em diante (a mesma conta do servidor, em app/proxima.py). A F24 foi
+// registrada 3 vezes em 03/12 e a F64 2 vezes porque o fim continuava na lista depois do registro.
+function registroDoFim(ev) {
+  if (!ev || !ev.peca || ev.provavel || !ev.data || ev.resultado === 'não começou') return null;
+  const r = acharFila(ev.peca);
+  if (!r || !FILA_FIM.has(r.Status)) return null;
+  const regs = linhas('impressoes').filter((h) => h['Peça'] === ev.peca && String(h.Data || '') >= ev.data && h.Resultado !== 'anulado');
+  return regs.length ? regs[regs.length - 1] : null;
+}
+
 function avisarFimKX(ev) {
   const r = ev.peca ? acharFila(ev.peca) : null;
+  const reg = registroDoFim(ev);
+  if (reg) {
+    return abrirModal({
+      titulo: 'Esse fim já foi registrado?',
+      sub: `${nomePecas(ev)} · ${minutosTexto(ev.minutos)} · ${ev.quando}`,
+      corpo: `<p>A ${esc(ev.peca)} já tem registro em ${esc(reg.Data)} (${esc(reg.Resultado)}, ${esc(reg['Tempo real'] || '?')}, ${esc(reg.Gramas || '?')} g), mas esse fim da Kobra X continua na lista.</p>
+        <p>Se foi a mesma impressão, tire da lista: nada é descontado de novo. Se a peça foi impressa outra vez, registre esta também.</p>`,
+      acoes: [
+        { rotulo: 'Agora não' },
+        { rotulo: 'Foi outra impressão', fn: () => { setTimeout(() => registrarFimKX(ev.peca, ev), 150); } },
+        { rotulo: 'Tirar da lista', primario: true, fn: async () => { await fimVisto(ev); aviso('Tirei esse fim da lista.'); } },
+      ],
+    });
+  }
   if (ev.resultado === 'não começou') {
     const caminho = ev.arquivo || (r ? fatiadoDe(r) : '');
     return abrirModal({
@@ -859,9 +886,11 @@ function registrarFimKX(id, ev) {
   const nota = [ev.resultado === 'cancelada' ? `Cancelada na Kobra X com ${Math.round((ev.progresso || 0) * 100)}%.` : '', temps,
     ev.fonte_tempo && ev.fonte_tempo !== 'ponte' ? `Tempo pelo ${ev.fonte_tempo}.` : ''].filter(Boolean).join(' ');
   const juntas = r.ID === ev.peca ? (ev.pecas || []).filter((p) => p !== r.ID) : [];
+  // princ-v28: a chave vai junto e o servidor tira o fim da lista ao gravar (antes só o fimVisto daqui, que
+  // engolia erro e deixava o fim na lista)
   abrirRegistrar(r, status, { tempo: minutosTexto(ev.minutos), nota, data: ev.data || '', juntas,
     consumo: (ev.consumo || []).map((c) => ({ rolo: c.rolo, g: c.gramas, slot: c.slot })), fator: ev.fator,
     fatiado: /\.gcode(?:\.3mf)?$/i.test(ev.arquivo || '') ? ev.arquivo : '', duvida: ev.duvida || '',
-    aoRegistrar: () => fimVisto(ev) });
+    chave: chaveFim(ev), aoRegistrar: () => fimVisto(ev) });
 }
 

@@ -122,18 +122,30 @@ def texto_estado(st, plano=None):
             linhas.append("Slots: " + "; ".join(
                 f"{s['slot'] + 1} {rs.get(str(s['slot'] + 1), '?') if s.get('carregado') else 'vazio'}"
                 for s in slots if s.get("slot") is not None))
-    linhas += [texto_evento(e) for e in st.get("eventos") or []]
+    linhas += [texto_evento(e) for e in marcar_registradas(st.get("eventos") or [], plano)]
     if plano:
         linhas.append(texto_plano(plano, curto=True))
     return "\n".join(linhas)
 
 
 def texto_evento(e):
+    reg = e.get("registrada") or {}
     return (f"Fim pendente [{e.get('chave') or e.get('quando')}]: {e.get('resultado')} "
             f"{'+'.join(e.get('pecas') or []) or e.get('peca') or e.get('gcode') or '?'}"
             f"{' (provável)' if e.get('provavel') else ''}, {_min(e.get('minutos'))}, {e.get('quando')}"
             + (f", {sum(c.get('gramas') or 0 for c in e.get('consumo') or []):g} g" if e.get("consumo") else "")
-            + (f" — dúvida: {e['duvida']}" if e.get("duvida") else ""))
+            + (f" — dúvida: {e['duvida']}" if e.get("duvida") else "")
+            + (f" — JÁ TEM REGISTRO em {reg.get('data')} ({reg.get('texto')}): não registre de novo sem o usuário "
+               "dizer que foi outra impressão" if reg else ""))
+
+
+def marcar_registradas(eventos, plano):
+    """princ-v28: o plano diz quais fins pendentes já parecem registrados por outro caminho."""
+    regs = {e.get("chave"): e.get("registrada") for e in (plano or {}).get("pendentes") or [] if e.get("registrada")}
+    for e in eventos or []:
+        if regs.get(e.get("chave")):
+            e["registrada"] = regs[e.get("chave")]
+    return eventos
 
 
 def texto_plano(p, curto=False):
@@ -217,7 +229,11 @@ def main(argv=None):
             texto = f"Estoque atualizado: slot {args.slot} = {args.rolo or 'vazio'}."
         elif args.cmd == "pendentes":
             st = chamar("/api/impressora")
-            r = st.get("eventos") or []
+            try:
+                plano = chamar("/api/proxima/plano", {})
+            except Erro:
+                plano = None
+            r = marcar_registradas(st.get("eventos") or [], plano)
             texto = "\n".join(texto_evento(e) for e in r) if r else "Nenhum fim pendente."
         elif args.cmd == "registrar":
             corpo = {"chave": args.chave or "", "peca": args.peca or "", "nota": args.nota,

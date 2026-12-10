@@ -86,14 +86,20 @@ function htmlProxima() {
         const g = (ev.consumo || []).reduce((t, c) => t + (c.gramas || 0), 0);
         const nome = ev.provavel ? `${esc(ev.peca)}? (provável)` : (ev.pecas || []).length ? esc(ev.pecas.join(' + ')) : `<i>peça desconhecida</i> (${esc(ev.gcode || '?')})`;
         const certa = ev.peca && !ev.provavel;
+        // princ-v28: fim que já parece registrado por outro caminho (não trava o envio; a pessoa decide)
+        const reg = ev.registrada;
+        const botoes = reg ? `<button class="botao primario" data-prox-acao="tirar" data-chave="${esc(ev.chave)}">Tirar da lista</button>
+            <button class="botao" data-prox-acao="outra" data-chave="${esc(ev.chave)}">Foi outra impressão</button>`
+          : `${certa ? `<button class="botao primario" data-prox-acao="certo" data-chave="${esc(ev.chave)}">Deu certo: registrar</button>
+            <button class="botao" data-prox-acao="problema" data-chave="${esc(ev.chave)}">Deu problema</button>`
+            : `<button class="botao primario" data-prox-acao="qual" data-chave="${esc(ev.chave)}">Dizer qual peça foi</button>`}
+            <button class="botao" data-prox-acao="detalhes" data-chave="${esc(ev.chave)}">Conferir os gramas</button>`;
         return `<div class="prox-fim">
           ${ev.foto ? `<img class="prox-foto" src="/api/imagem?caminho=${encodeURIComponent(ev.foto)}&t=${encodeURIComponent(TOKEN)}" alt="Foto do fim">` : ''}
           <div><b>${nome}</b> · ${esc(ev.resultado)} · ${minutosTexto(ev.minutos)}${g ? ` · ${fmtNum(g, 1)} g` : ''} · ${esc(ev.quando)}
-          ${ev.duvida ? `<div class="faixa-aviso">Confira: ${esc(ev.duvida)}.</div>` : ''}
-          <div class="prox-botoes">${certa ? `<button class="botao primario" data-prox-acao="certo" data-chave="${esc(ev.chave)}">Deu certo: registrar</button>
-            <button class="botao" data-prox-acao="problema" data-chave="${esc(ev.chave)}">Deu problema</button>`
-            : `<button class="botao primario" data-prox-acao="qual" data-chave="${esc(ev.chave)}">Dizer qual peça foi</button>`}
-            <button class="botao" data-prox-acao="detalhes" data-chave="${esc(ev.chave)}">Conferir os gramas</button></div></div></div>`;
+          ${ev.duvida && !reg ? `<div class="faixa-aviso">Confira: ${esc(ev.duvida)}.</div>` : ''}
+          ${reg ? `<p class="dica">A ${esc(ev.peca)} já tem registro em ${esc(reg.data)} (${esc(reg.texto)}). Se foi a mesma impressão, tire da lista: nada é descontado de novo.</p>` : ''}
+          <div class="prox-botoes">${botoes}</div></div></div>`;
       }).join('');
     } else if (s.marcar) {
       corpo = `<p>${esc(s.texto || '')}</p><label class="marcar-linha"><input type="checkbox" data-prox-marcar="${esc(s.id)}" ${feitoMarcado(s.id) ? 'checked' : ''}> Feito</label>`;
@@ -149,6 +155,13 @@ async function proximaAcao(b) {
           return true;
         } }],
       });
+    } else if (acao === 'tirar') {
+      b.disabled = true;
+      await api('/api/impressora/visto', { chave: b.dataset.chave });
+      aviso('Tirei esse fim da lista.');
+      await atualizarImpressora();
+    } else if (acao === 'outra') {
+      if (ev && ev.peca) return registrarFimKX(ev.peca, ev);
     } else if (acao === 'qual' || acao === 'detalhes') {
       if (!ev) return;
       if (acao === 'detalhes' && ev.peca && !ev.provavel) return registrarFimKX(ev.peca, ev);
@@ -173,8 +186,9 @@ async function proximaAcao(b) {
     }
   } catch (e) {
     aviso(e.message, true);
-    // sem rolo no slot, peça provável etc.: a janela completa de registro resolve
-    if (acao === 'certo' && ev) setTimeout(() => avisarFimKX(ev), 150);
+    // sem rolo no slot, peça provável etc.: a janela completa de registro resolve. Conflito (409: já registrado ou
+    // tirado da lista em outra tela) não abre a janela: era o convite para registrar de novo (princ-v28)
+    if (acao === 'certo' && ev && e.status !== 409) setTimeout(() => avisarFimKX(ev), 150);
   }
   carregarProxima(true);
 }
