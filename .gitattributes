@@ -1,0 +1,4 @@
+# Fins de linha: LF no repositório. No Windows o git entrega os arquivos com CRLF na pasta,
+# então o que o PC e as sessões gravam com CRLF não aparece como mudança.
+* text=auto
+*.bat text eol=crlf
