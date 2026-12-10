@@ -104,7 +104,7 @@ function htmlImpressora() {
   const titulo = `<h2 class="secao">Kobra X <small>pela rede (KX-Bridge)</small></h2>`;
   if (!st) return `${titulo}<div class="vazio">Lendo a impressora…</div>`;
   if (!st.online) {
-    const dica = !st.instalada && !remoto ? 'O KX-Bridge não está instalado neste PC (ver <code>PROGRAMAS/REGGAE-SLICER/KX-BRIDGE.md</code>).'
+    const dica = !st.instalada && !remoto ? 'O KX-Bridge não está instalado neste PC. Os passos para ligar a Kobra X estão logo abaixo.'
       : 'A ponte está desligada ou a impressora ainda não foi cadastrada nela.';
     return `${titulo}<div class="kx-linha"><span class="etiqueta">desligada</span><span class="fraco">${dica}</span>
       ${!remoto && st.instalada ? `<button class="botao pequeno primario" data-acao="kx-ligar">Ligar a ponte</button>` : ''}
